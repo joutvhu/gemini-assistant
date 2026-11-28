@@ -4,7 +4,7 @@ import {
   buildUpdateConversationTitlePayload,
   parseSearchConversationsResponse,
   parseUserStatusResponse,
-} from "../core/protocol/batchexecute.js";
+} from "../dist/core/protocol/batchexecute.js";
 import {
   formatMcpAskResponse,
   formatMcpCapabilities,
@@ -14,7 +14,7 @@ import {
   formatMcpSessionsList,
   formatMcpStatus,
   formatMcpSyncSchema,
-} from "../mcp/format.js";
+} from "../dist/mcp/format.js";
 
 test("inferAliases normalizes Vietnamese diacritics instead of producing broken slugs", () => {
   const data = new Array(25).fill(null);

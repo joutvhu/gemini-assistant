@@ -6,39 +6,39 @@ import test from "node:test";
 import {
   CookieStore,
   parseCookieImport,
-} from "../core/auth/cookie-store.js";
-import { buildGoogleAuthorizationHeader } from "../core/auth/sapisid.js";
-import { readInstalledDesktopProfile } from "../core/config/paths.js";
+} from "../dist/core/auth/cookie-store.js";
+import { buildGoogleAuthorizationHeader } from "../dist/core/auth/sapisid.js";
+import { readInstalledDesktopProfile } from "../dist/core/config/paths.js";
 import {
   parseBatchExecuteResponse,
   parseUserStatusResponse,
-} from "../core/protocol/batchexecute.js";
+} from "../dist/core/protocol/batchexecute.js";
 import {
   buildStreamGenerateInnerReq,
   parseStreamGenerateResponse,
-} from "../core/protocol/stream-generate.js";
+} from "../dist/core/protocol/stream-generate.js";
 import {
   encodeExt525001261,
   encodeProcessSessionInitPayload,
   encodeProcessSessionPromptPayload,
   parseProcessSessionStream,
-} from "../core/protocol/process-session.js";
+} from "../dist/core/protocol/process-session.js";
 import {
   decodeProtoFields,
   fieldAsString,
   fieldAsSubMessage,
   findField,
-} from "../core/protocol/protobuf.js";
+} from "../dist/core/protocol/protobuf.js";
 import {
   extractEnumsFromBundle,
   extractProcessSessionPathFromBundle,
   extractRpcIdsFromBundle,
-} from "../core/protocol/schema-sync.js";
+} from "../dist/core/protocol/schema-sync.js";
 import {
   extractBundleUrlsFromHtml,
   parseWizGlobalDataFromHtml,
-} from "../core/protocol/wiz-bootstrap.js";
-import { LocalSessionStore } from "../core/sessions/local-store.js";
+} from "../dist/core/protocol/wiz-bootstrap.js";
+import { LocalSessionStore } from "../dist/core/sessions/local-store.js";
 
 test("protobuf roundtrip for ProcessSession payloads and headers", () => {
   const extB64 = encodeExt525001261({
