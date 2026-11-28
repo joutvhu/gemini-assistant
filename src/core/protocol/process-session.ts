@@ -10,7 +10,7 @@ import {
   findField,
   ProtoWriter,
 } from "./protobuf.js";
-import { SchemaRegistry } from "./schema-sync.js";
+import { BASELINE_PROTOCOL, Ext525001261FieldMap, SchemaRegistry } from "./schema-sync.js";
 import { AuthRequiredError, WizBootstrapData } from "./wiz-bootstrap.js";
 
 export interface GeneratedArtifact {
@@ -73,27 +73,33 @@ export function encodeExt525001261(params: {
   deviceUuid: string;
   modeCategory?: number;
   thinkingLevel?: number;
+  modeVariantId?: string;
+  fields?: Partial<Ext525001261FieldMap>;
 }): string {
+  const f = { ...BASELINE_PROTOCOL.ext525001261, ...params.fields };
   const nowSec = Math.floor(Date.now() / 1000);
   const w = new ProtoWriter()
-    .varint(1, 1)
-    .string(5, params.modeId)
-    .string(7, params.locale)
-    .varint(8, 0)
-    .varint(12, 2)
-    .varint(15, params.modeCategory ?? 1);
-  if (params.thinkingLevel !== undefined && params.thinkingLevel > 0) {
-    w.varint(16, params.thinkingLevel);
-  } else {
-    w.varint(16, 1);
+    .varint(f.requestSource, 1)
+    .string(f.modeId, params.modeId)
+    .string(f.locale, params.locale)
+    .varint(f.isTemporaryChat, 0)
+    .varint(12, 2);
+  if (params.modeCategory !== undefined && params.modeCategory > 0) {
+    w.varint(f.modeCategory, params.modeCategory);
   }
-  w.string(17, params.deviceUuid)
-    .message(18, (m) => m.string(1, params.buildLabel))
+  if (params.thinkingLevel !== undefined && params.thinkingLevel > 0) {
+    w.varint(f.thinkingLevel, params.thinkingLevel);
+  }
+  w.string(f.hub, params.deviceUuid)
+    .message(f.buildLabelContainer, (m) => m.string(1, params.buildLabel))
     .message(20, (m) => {
       m.message(2, (ts) => ts.varint(1, nowSec).varint(2, 0));
       m.string(3, params.timezone);
-    })
-    .string(28, params.timezone);
+    });
+  if (params.modeVariantId) {
+    w.string(f.modeVariantId, params.modeVariantId);
+  }
+  w.string(f.timezone, params.timezone);
   return Buffer.from(w.finish()).toString("base64");
 }
 

@@ -1,17 +1,24 @@
 import { CookieStore } from "../auth/cookie-store.js";
 import { BrowserHttpClient } from "../transport/http-client.js";
+import { ProtocolDriftError } from "./batchexecute.js";
 import {
   encodeExt525001261,
   GeneratedArtifact,
   GeneratedImage,
   ProcessSessionResult,
 } from "./process-session.js";
+import {
+  BASELINE_PROTOCOL,
+  ProtocolSchemaMap,
+  StreamGenerateReqFieldMap,
+} from "./schema-sync.js";
 import { UploadedAttachment } from "./upload.js";
 import { AuthRequiredError, WizBootstrapData } from "./wiz-bootstrap.js";
 
 export interface StreamGenerateRequest {
   prompt: string;
   modeId: string;
+  modeVariantId?: string;
   modeCategory?: number;
   thinkingLevel?: number;
   featureModeIds?: number[];
@@ -37,7 +44,9 @@ export function buildStreamGenerateInnerReq(
     | "thinkingLevel"
   >,
   locale: string,
+  fieldMap?: Partial<StreamGenerateReqFieldMap>,
 ): unknown[] {
+  const fields = { ...BASELINE_PROTOCOL.streamGenerateReq, ...fieldMap };
   const attachmentItems =
     req.attachments && req.attachments.length > 0
       ? req.attachments.map((a) => [
@@ -60,16 +69,13 @@ export function buildStreamGenerateInnerReq(
   };
 
   if (req.featureModeIds && req.featureModeIds.length > 0) {
-    // Field 56 (yLb.zIa = feature modes list)
-    ensureIndex(55, [req.featureModeIds]);
+    ensureIndex(fields.featureModes - 1, [req.featureModeIds]);
   }
   if (req.modeCategory !== undefined) {
-    // Field 80 (requestedModeCategory)
-    ensureIndex(79, req.modeCategory);
+    ensureIndex(fields.requestedModeCategory - 1, req.modeCategory);
   }
   if (req.thinkingLevel !== undefined) {
-    // Field 81 (thinkingLevel)
-    ensureIndex(80, req.thinkingLevel);
+    ensureIndex(fields.thinkingLevel - 1, req.thinkingLevel);
   }
 
   return innerReq;
@@ -90,7 +96,6 @@ function extractThoughts(cand: unknown[]): string | undefined {
 
 function extractArtifacts(cand: unknown[]): GeneratedArtifact[] {
   const out: GeneratedArtifact[] = [];
-  // Artifacts / Canvas blocks can appear in cand[30] or nested arrays
   const block = cand[30];
   if (Array.isArray(block)) {
     for (const item of block) {
@@ -128,7 +133,6 @@ function extractImages(cand: unknown[]): GeneratedImage[] {
       for (const item of node) scan(item, depth + 1);
     }
   };
-  // Generated images typically sit in cand[12]
   scan(cand[12]);
   return out;
 }
@@ -145,6 +149,8 @@ export function parseStreamGenerateResponse(
   let choiceId: string | undefined;
   let latestText = "";
   let latestThoughts: string | undefined;
+  let rpcErrorCode: number | undefined;
+  let sawWrbFrame = false;
   const artifacts: GeneratedArtifact[] = [];
   const images: GeneratedImage[] = [];
 
@@ -161,8 +167,14 @@ export function parseStreamGenerateResponse(
 
     for (const entry of outer) {
       if (!Array.isArray(entry) || entry[0] !== "wrb.fr") continue;
+      sawWrbFrame = true;
       const payloadStr = entry[2];
-      if (typeof payloadStr !== "string") continue;
+      if (typeof payloadStr !== "string") {
+        if (Array.isArray(entry[5]) && entry[5].length > 0) {
+          rpcErrorCode = Number(entry[5][0]);
+        }
+        continue;
+      }
 
       let inner: unknown;
       try {
@@ -185,8 +197,13 @@ export function parseStreamGenerateResponse(
         if (first) {
           if (typeof first[0] === "string" && first[0]) choiceId = first[0];
           const textArr = asArray(first[1]);
-          if (textArr && typeof textArr[0] === "string") {
-            if (textArr[0].length >= latestText.length) {
+          if (textArr && typeof textArr[0] === "string" && textArr[0].length > 0) {
+            // StreamGenerate delivers cumulative text snapshots; accept later
+            // final formatted snapshots unless they look truncated.
+            if (
+              textArr[0].length >= latestText.length ||
+              textArr[0].length >= latestText.length * 0.85
+            ) {
               latestText = textArr[0];
             }
           }
@@ -207,6 +224,20 @@ export function parseStreamGenerateResponse(
     }
   }
 
+  if (
+    !latestText &&
+    !artifacts.length &&
+    !images.length &&
+    rpcErrorCode !== undefined
+  ) {
+    throw new Error(`StreamGenerate failed with RPC error ${rpcErrorCode}`);
+  }
+  if (!sawWrbFrame && rawText.trim().length > 0) {
+    throw new ProtocolDriftError(
+      `StreamGenerate returned no wrb.fr frames. Preview: ${rawText.slice(0, 250)}`,
+    );
+  }
+
   return {
     conversationId,
     responseId,
@@ -220,15 +251,16 @@ export function parseStreamGenerateResponse(
 }
 
 /**
- * Pure HTTP generation via `BardFrontendService.StreamGenerate` (`RxAFq`).
- * Selects model/mode using the verified `x-goog-ext-525001261-bin` protobuf
- * header and supports both new sessions and continuing existing sessions.
+ * Pure HTTP generation via `BardFrontendService.StreamGenerate`.
+ * Selects model/mode using the `x-goog-ext-525001261-bin` protobuf header
+ * with field mappings synced from the live bundle.
  */
 export async function runStreamGenerateTurn(
   http: BrowserHttpClient,
   _cookies: CookieStore,
   wiz: WizBootstrapData,
   req: StreamGenerateRequest,
+  protocol?: ProtocolSchemaMap,
 ): Promise<ProcessSessionResult> {
   const prefix = wiz.accountIndex > 0 ? `/u/${wiz.accountIndex}` : "";
   const url = new URL(
@@ -236,7 +268,7 @@ export async function runStreamGenerateTurn(
   );
   url.searchParams.set("bl", wiz.buildLabel);
   if (wiz.fSid) url.searchParams.set("f.sid", wiz.fSid);
-  const locale = req.locale ?? (wiz.locale || "vi");
+  const locale = req.locale ?? (wiz.locale || "en");
   url.searchParams.set("hl", locale);
   url.searchParams.set(
     "_reqid",
@@ -249,7 +281,11 @@ export async function runStreamGenerateTurn(
   const deviceUuid =
     req.deviceUuid ?? globalThis.crypto.randomUUID().toUpperCase();
 
-  const innerReq = buildStreamGenerateInnerReq(req, locale);
+  const innerReq = buildStreamGenerateInnerReq(
+    req,
+    locale,
+    protocol?.streamGenerateReq,
+  );
   const fReq = JSON.stringify([null, JSON.stringify(innerReq)]);
   const form = new URLSearchParams();
   form.set("f.req", fReq);
@@ -266,12 +302,14 @@ export async function runStreamGenerateTurn(
       "x-same-domain": "1",
       "x-goog-ext-525001261-bin": encodeExt525001261({
         modeId: req.modeId,
+        modeVariantId: req.modeVariantId,
         modeCategory: req.modeCategory,
         thinkingLevel: req.thinkingLevel,
         locale,
         buildLabel: wiz.buildLabel,
         timezone,
         deviceUuid,
+        fields: protocol?.ext525001261,
       }),
       origin: "https://gemini.google.com",
       referer: `https://gemini.google.com${sourcePath}`,
@@ -294,8 +332,8 @@ export async function runStreamGenerateTurn(
 
   const parsed = parseStreamGenerateResponse(bodyText, req.modeId);
   if (!parsed.text && !parsed.artifacts.length && !parsed.images?.length) {
-    throw new Error(
-      `StreamGenerate returned no text. Response preview: ${bodyText.slice(0, 350)}`,
+    throw new ProtocolDriftError(
+      `StreamGenerate returned no text/artifacts/images. Response preview: ${bodyText.slice(0, 350)}`,
     );
   }
   return parsed;

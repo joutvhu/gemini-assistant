@@ -32,6 +32,7 @@ import {
 import {
   extractEnumsFromBundle,
   extractProcessSessionPathFromBundle,
+  extractProtocolFromBundle,
   extractRpcIdsFromBundle,
 } from "../dist/core/protocol/schema-sync.js";
 import {
@@ -323,4 +324,161 @@ test("parseStreamGenerateResponse extracts generated image URLs", () => {
   const res = parseStreamGenerateResponse(`)]}'\n\n${frame.length}\n${frame}`, "8c46e95b1a07cecc");
   assert.equal(res.images?.length, 1);
   assert.equal(res.images?.[0].url, "https://lh3.googleusercontent.com/gg-dl/abc123");
+});
+
+test("inferAliases relies on modeCategory and ignores description false positives", () => {
+  const data = new Array(25).fill(null);
+  data[15] = [
+    [
+      "fast_id",
+      "Nhanh",
+      "Nhanh",
+      [1],
+      null,
+      null,
+      null,
+      false,
+      "",
+      null,
+      null,
+      "Solves problems automatically",
+      null,
+      null,
+      null,
+      false,
+      "",
+      1, // MODE_CATEGORY_FAST
+    ],
+    [
+      "pro_id",
+      "Chuyên sâu",
+      "Chuyên sâu",
+      [1],
+      null,
+      null,
+      null,
+      false,
+      "",
+      null,
+      null,
+      "Deep coding",
+      null,
+      null,
+      null,
+      false,
+      "",
+      3, // MODE_CATEGORY_PRO
+    ],
+  ];
+  const parsed = parseUserStatusResponse(data);
+  assert.ok(parsed.modes[0].aliases.includes("fast"));
+  assert.equal(parsed.modes[0].aliases.includes("pro"), false);
+  assert.equal(parsed.modes[0].aliases.includes("auto"), false);
+  assert.ok(parsed.modes[1].aliases.includes("pro"));
+});
+
+test("parseUserStatusResponse uses modeVariantId (hdr[3]), marks omitted modes locked, and assigns Auto vs Fast aliases cleanly", () => {
+  const data = new Array(25).fill(null);
+  data[15] = [
+    ["auto_id", "Tự động", "Auto", [1], null, null, null, false, "", null, null, "Auto", null, null, null, false, "", 6],
+    ["base_fast", "4 Hydrogen", "Fast", [1], null, null, null, false, "", null, null, "Fast", null, null, null, false, "", 1],
+    ["ultra_mode", "Carbon", "Carbon", [1], null, null, null, false, "", null, null, "Coding", null, null, null, false, "", 8],
+  ];
+  data[24] = [
+    "policy",
+    [
+      [["", 6, false, null, "Tự động"], [], 1],
+      [["base_fast", 1, false, "variant_fast_v2", "4 Hydrogen"], [[1, "Low"]], 1],
+    ],
+  ];
+  const parsed = parseUserStatusResponse(data);
+  assert.ok(parsed.modes[0].aliases.includes("auto"));
+  assert.equal(parsed.modes[0].aliases.includes("fast"), false);
+  assert.equal(parsed.modes[1].id, "variant_fast_v2");
+  assert.equal(parsed.modes[1].modeVariantId, "variant_fast_v2");
+  assert.ok(parsed.modes[1].aliases.includes("fast"));
+  assert.equal(parsed.modes[1].unlocked, true);
+  assert.equal(parsed.modes[2].unlocked, false);
+  assert.equal(parsed.modes[2].lockReason, "not_in_account_policy");
+});
+
+test("encodeExt525001261 omits modeCategory/thinkingLevel when undefined and supports custom field map", () => {
+  const omitB64 = encodeExt525001261({
+    modeId: "m1",
+    locale: "en",
+    buildLabel: "boq_1",
+    timezone: "UTC",
+    deviceUuid: "DEV-1",
+  });
+  const omitFields = decodeProtoFields(Buffer.from(omitB64, "base64"));
+  assert.equal(findField(omitFields, 15), undefined);
+  assert.equal(findField(omitFields, 16), undefined);
+
+  const customB64 = encodeExt525001261({
+    modeId: "m2",
+    locale: "en",
+    buildLabel: "boq_1",
+    timezone: "UTC",
+    deviceUuid: "DEV-1",
+    modeCategory: 3,
+    thinkingLevel: 2,
+    fields: { modeId: 55, modeCategory: 65, thinkingLevel: 66 },
+  });
+  const customFields = decodeProtoFields(Buffer.from(customB64, "base64"));
+  assert.equal(fieldAsString(findField(customFields, 55)), "m2");
+  assert.equal(findField(customFields, 65)?.v, 3n);
+  assert.equal(findField(customFields, 66)?.v, 2n);
+});
+
+test("extractRpcIdsFromBundle handles renamed minified keys and extractProtocolFromBundle extracts dynamic field maps", () => {
+  const js = `
+    var r1={zz:"AbCd12",yy:_.Fu?"/BardFrontendService.CustomMethod":void 0,wc:!0};
+    _.SET5=function(a,b){return _.yg(a,6,b)};
+    _.SET8=function(a,b){return _.og(a,9,b)};
+    _.SETCAT=function(a,b){return _.Bg(a,19,b)};
+    _.kic=function(a,b,c){
+      (b==null?0:b.locale)!=null?f:_.Ng(a,11)?_.m(a,11):"en-US";
+      (b==null?0:b.modeId)&&_.SET5(a,b.modeId);
+      (b==null?0:b.isTemporaryChat)!==void 0&&_.SET8(a,b.isTemporaryChat);
+      var q=_.bic(b==null?void 0:b.modeCategory);_.SETCAT(a,q);
+      q=_.dic(b==null?void 0:b.thinkingLevel),q!==void 0&&_.Bg(a,21,q);
+      (b==null?0:b.modeVariantId)&&_.yg(a,29,b.modeVariantId);
+      (b==null?0:b.routingVariantId)&&_.yg(a,30,b.routingVariantId);
+    };
+    a.thinkingLevel&&_.Bg(kb,91,dDe(a.thinkingLevel));a.requestedModeCategory&&_.Bg(kb,90,bDe(a.requestedModeCategory));
+  `;
+  const rpcs = extractRpcIdsFromBundle(js);
+  assert.equal(rpcs.CustomMethod, "AbCd12");
+  const proto = extractProtocolFromBundle(js);
+  assert.equal(proto.ext525001261?.modeId, 6);
+  assert.equal(proto.ext525001261?.locale, 11);
+  assert.equal(proto.ext525001261?.isTemporaryChat, 9);
+  assert.equal(proto.ext525001261?.modeCategory, 19);
+  assert.equal(proto.ext525001261?.thinkingLevel, 21);
+  assert.equal(proto.ext525001261?.modeVariantId, 29);
+  assert.equal(proto.streamGenerateReq?.thinkingLevel, 91);
+  assert.equal(proto.streamGenerateReq?.requestedModeCategory, 90);
+});
+
+test("CookieStore.applySetCookies merges cookies across separate instances safely", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gem-cookie-lock-"));
+  const origHome = process.env.GEMINI_ASSISTANT_HOME;
+  process.env.GEMINI_ASSISTANT_HOME = tmpDir;
+  try {
+    const cookiePath = path.join(tmpDir, "cookies.enc.json");
+    const keyPath = path.join(tmpDir, "master.key");
+    const s1 = new CookieStore(cookiePath, keyPath);
+    const s2 = new CookieStore(cookiePath, keyPath);
+    s1.replaceAll(parseCookieImport("Cookie: __Secure-1PSID=psid1; SAPISID=sapi1"));
+    await s2.applySetCookies("https://accounts.google.com/RotateCookies", [
+      "__Secure-1PSIDTS=ts_fresh; Domain=.google.com; Path=/; Secure; HttpOnly",
+    ]);
+    const s3 = new CookieStore(cookiePath, keyPath);
+    assert.equal(s3.getCookieValue("__Secure-1PSID"), "psid1");
+    assert.equal(s3.getCookieValue("__Secure-1PSIDTS"), "ts_fresh");
+  } finally {
+    if (origHome === undefined) delete process.env.GEMINI_ASSISTANT_HOME;
+    else process.env.GEMINI_ASSISTANT_HOME = origHome;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

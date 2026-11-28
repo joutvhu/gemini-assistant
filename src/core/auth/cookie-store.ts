@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { getCookiesPath, getDataDir, getMasterKeyPath } from "../config/paths.js";
+import { withFileLock } from "../transport/lock.js";
 
 export interface StoredCookie {
   name: string;
@@ -176,6 +177,7 @@ export function parseSetCookieHeader(
 export class CookieStore {
   private cookies: StoredCookie[] = [];
   private loaded = false;
+  private loadedMtimeMs = -1;
 
   constructor(
     private readonly filePath = getCookiesPath(),
@@ -183,12 +185,19 @@ export class CookieStore {
   ) {}
 
   load(): void {
-    if (this.loaded) return;
-    this.loaded = true;
-    if (!fs.existsSync(this.filePath)) {
-      this.cookies = [];
+    let mtimeMs = -1;
+    try {
+      mtimeMs = fs.statSync(this.filePath).mtimeMs;
+    } catch {
+      if (!this.loaded) {
+        this.cookies = [];
+        this.loaded = true;
+      }
+      this.loadedMtimeMs = -1;
       return;
     }
+    if (this.loaded && mtimeMs === this.loadedMtimeMs) return;
+
     const raw = JSON.parse(fs.readFileSync(this.filePath, "utf8")) as EncryptedEnvelope;
     const key = getOrCreateMasterKey(this.keyPath);
     const decipher = crypto.createDecipheriv(
@@ -203,10 +212,13 @@ export class CookieStore {
     ]).toString("utf8");
     const parsed = JSON.parse(plain) as { cookies?: StoredCookie[] };
     this.cookies = Array.isArray(parsed.cookies) ? parsed.cookies : [];
+    this.loaded = true;
+    this.loadedMtimeMs = mtimeMs;
   }
 
   reload(): void {
     this.loaded = false;
+    this.loadedMtimeMs = -1;
     this.load();
   }
 
@@ -234,6 +246,11 @@ export class CookieStore {
       mode: 0o600,
     });
     fs.renameSync(tmp, this.filePath);
+    try {
+      this.loadedMtimeMs = fs.statSync(this.filePath).mtimeMs;
+    } catch {
+      this.loadedMtimeMs = -1;
+    }
   }
 
   upsertMany(incoming: StoredCookie[]): void {
@@ -269,12 +286,17 @@ export class CookieStore {
 
   replaceAll(incoming: StoredCookie[]): void {
     this.loaded = true;
+    try {
+      this.loadedMtimeMs = fs.statSync(this.filePath).mtimeMs;
+    } catch {
+      this.loadedMtimeMs = -1;
+    }
     this.cookies = [];
     this.upsertMany(incoming);
     this.save();
   }
 
-  applySetCookies(requestUrl: string, headers: string[]): boolean {
+  async applySetCookies(requestUrl: string, headers: string[]): Promise<boolean> {
     if (headers.length === 0) return false;
     const parsed: StoredCookie[] = [];
     for (const h of headers) {
@@ -282,8 +304,11 @@ export class CookieStore {
       if (c) parsed.push(c);
     }
     if (parsed.length === 0) return false;
-    this.upsertMany(parsed);
-    this.save();
+    await withFileLock("cookies-file", async () => {
+      this.reload();
+      this.upsertMany(parsed);
+      this.save();
+    });
     return true;
   }
 
@@ -323,6 +348,7 @@ export class CookieStore {
 
   clear(): void {
     this.loaded = true;
+    this.loadedMtimeMs = -1;
     this.cookies = [];
     if (fs.existsSync(this.filePath)) {
       fs.unlinkSync(this.filePath);

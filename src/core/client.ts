@@ -14,7 +14,6 @@ import {
   readInstalledDesktopProfile,
 } from "./config/paths.js";
 import {
-  AccountCapabilitiesData,
   AccountToolGroup,
   ConversationTurn,
   deleteRemoteConversation,
@@ -26,6 +25,7 @@ import {
   GxuBudgetEntry,
   listConversationTurns,
   listRemoteConversations,
+  ProtocolDriftError,
   RemoteConversation,
   renameRemoteConversation,
   searchRemoteConversations,
@@ -48,6 +48,8 @@ import {
   LocalSessionStore,
 } from "./sessions/local-store.js";
 import { BrowserHttpClient } from "./transport/http-client.js";
+
+const CACHE_TTL_MS = 15 * 60 * 1000;
 
 export interface MergedSessionItem {
   conversationId: string;
@@ -123,7 +125,9 @@ export class GeminiAssistantClient {
   readonly localSessions: LocalSessionStore;
 
   private wizCache: WizBootstrapData | null = null;
+  private wizCachedAt = 0;
   private modesCache: GeminiMode[] | null = null;
+  private modesCachedAt = 0;
 
   constructor(private readonly accountIndex = 0) {
     this.cookieStore = new CookieStore();
@@ -132,8 +136,21 @@ export class GeminiAssistantClient {
     this.localSessions = new LocalSessionStore();
   }
 
+  private invalidateCaches(): void {
+    this.wizCache = null;
+    this.wizCachedAt = 0;
+    this.modesCache = null;
+    this.modesCachedAt = 0;
+  }
+
   private async ensureBootstrap(force = false): Promise<WizBootstrapData> {
-    if (this.wizCache && !force) return this.wizCache;
+    if (
+      this.wizCache &&
+      !force &&
+      Date.now() - this.wizCachedAt < CACHE_TTL_MS
+    ) {
+      return this.wizCache;
+    }
     const summary = this.cookieStore.summarize();
     if (!summary.hasPsid || !summary.hasSapisid) {
       throw new AuthRequiredError(
@@ -142,28 +159,36 @@ export class GeminiAssistantClient {
     }
     const wiz = await fetchWizBootstrap(this.http, this.accountIndex);
     this.wizCache = wiz;
+    this.wizCachedAt = Date.now();
     await this.schemaRegistry.syncForBootstrap(this.http, wiz);
     return wiz;
   }
 
-  private async withAutoRecovery<T>(fn: (wiz: WizBootstrapData) => Promise<T>): Promise<T> {
+  private async withAutoRecovery<T>(
+    fn: (wiz: WizBootstrapData) => Promise<T>,
+    options: { idempotent?: boolean } = {},
+  ): Promise<T> {
+    const idempotent = options.idempotent ?? true;
     let wiz = await this.ensureBootstrap();
     try {
       return await fn(wiz);
     } catch (err) {
       if (err instanceof AuthRequiredError) {
-        // Attempt cookie rotation + re-bootstrap once before failing.
         try {
           await rotateGoogleCookies(this.cookieStore, this.http);
           wiz = await this.ensureBootstrap(true);
           return await fn(wiz);
-        } catch {
-          throw err;
+        } catch (retryErr) {
+          if (retryErr instanceof AuthRequiredError) throw retryErr;
+          const origMsg = err.message;
+          const retryMsg =
+            retryErr instanceof Error ? retryErr.message : String(retryErr);
+          throw new AuthRequiredError(
+            `${origMsg} (auto-recovery failed: ${retryMsg})`,
+          );
         }
       }
-      // If an RPC ID changed mid-deploy, force-sync schema from bundle once.
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes("No wrb.fr frame") || msg.includes("HTTP 400")) {
+      if (idempotent && err instanceof ProtocolDriftError) {
         wiz = await this.ensureBootstrap(true);
         await this.schemaRegistry.syncForBootstrap(this.http, wiz, { force: true });
         return await fn(wiz);
@@ -180,8 +205,7 @@ export class GeminiAssistantClient {
       onStatus: options.onStatus,
     });
     this.cookieStore.replaceAll(cookies);
-    this.wizCache = null;
-    this.modesCache = null;
+    this.invalidateCaches();
     return this.cookieStore.summarize();
   }
 
@@ -192,25 +216,26 @@ export class GeminiAssistantClient {
     }
     this.cookieStore.upsertMany(parsed);
     this.cookieStore.save();
-    this.wizCache = null;
-    this.modesCache = null;
+    this.invalidateCaches();
     return this.cookieStore.summarize();
   }
 
   logout(): void {
     this.cookieStore.clear();
-    this.wizCache = null;
-    this.modesCache = null;
+    this.invalidateCaches();
   }
 
   async rotateCookies(): Promise<RotateResult> {
     const res = await rotateGoogleCookies(this.cookieStore, this.http);
     this.wizCache = null;
+    this.wizCachedAt = 0;
     return res;
   }
 
   async syncSchema(force = true): Promise<GeminiSchema> {
     const wiz = await this.ensureBootstrap(true);
+    this.modesCache = null;
+    this.modesCachedAt = 0;
     return this.schemaRegistry.syncForBootstrap(this.http, wiz, { force });
   }
 
@@ -259,8 +284,13 @@ export class GeminiAssistantClient {
         ]);
         return { wiz: w, status: st, gxuBudgets: budgets, modeFeatureQuota: quota };
       });
-    if (forceRefresh || !this.modesCache) {
+    if (
+      forceRefresh ||
+      !this.modesCache ||
+      Date.now() - this.modesCachedAt >= CACHE_TTL_MS
+    ) {
       this.modesCache = status.modes;
+      this.modesCachedAt = Date.now();
     }
     return {
       accountIndex: this.accountIndex,
@@ -279,11 +309,18 @@ export class GeminiAssistantClient {
   }
 
   async listModes(forceRefresh = false): Promise<GeminiMode[]> {
-    if (this.modesCache && !forceRefresh) return this.modesCache;
+    if (
+      this.modesCache &&
+      !forceRefresh &&
+      Date.now() - this.modesCachedAt < CACHE_TTL_MS
+    ) {
+      return this.modesCache;
+    }
     const modes = await this.withAutoRecovery((wiz) =>
       fetchAvailableModes(this.http, wiz, this.schemaRegistry),
     );
     this.modesCache = modes;
+    this.modesCachedAt = Date.now();
     return modes;
   }
 
@@ -300,28 +337,44 @@ export class GeminiAssistantClient {
         modes.find((m) => m.unlocked !== false && m.aliases.includes("auto")) ??
         modes.find((m) => m.unlocked !== false) ??
         modes[0];
-      return auto
-        ? { id: auto.id, name: auto.name, detail: auto }
-        : { id: "8c46e95b1a07cecc", name: "Auto" };
+      if (!auto) {
+        throw new ProtocolDriftError(
+          "No Gemini modes returned by GetUserStatus.",
+        );
+      }
+      return { id: auto.id, name: auto.name, detail: auto };
     }
 
     const q = modeInput.trim().toLowerCase();
-    const exact = modes.find(
+    const exactId = modes.find(
       (m) =>
         m.id.toLowerCase() === q ||
-        m.name.toLowerCase() === q ||
-        m.aliases.includes(q),
+        m.modeVariantId?.toLowerCase() === q,
     );
-    if (exact) return { id: exact.id, name: exact.name, detail: exact };
+    if (exactId) return { id: exactId.id, name: exactId.name, detail: exactId };
 
-    const partial = modes.find(
-      (m) =>
-        m.name.toLowerCase().includes(q) ||
-        (m.description?.toLowerCase().includes(q) ?? false),
+    const exactNameOrAlias = modes.find(
+      (m) => m.name.toLowerCase() === q || m.aliases.includes(q),
     );
-    if (partial) return { id: partial.id, name: partial.name, detail: partial };
+    if (exactNameOrAlias) {
+      return {
+        id: exactNameOrAlias.id,
+        name: exactNameOrAlias.name,
+        detail: exactNameOrAlias,
+      };
+    }
 
-    // Allow passing an explicit/new modeId directly even if not in cached list.
+    // Partial match on mode `name` only (never `description`).
+    const partialName = modes.find((m) => m.name.toLowerCase().includes(q));
+    if (partialName) {
+      return {
+        id: partialName.id,
+        name: partialName.name,
+        detail: partialName,
+      };
+    }
+
+    // Allow passing an explicit/new hex modeId directly even if not in cached list.
     if (/^[0-9a-f]{12,}$/i.test(modeInput.trim())) {
       return { id: modeInput.trim() };
     }
@@ -472,15 +525,19 @@ export class GeminiAssistantClient {
     let parentChoiceId = existingLocal?.lastChoiceId;
     let inheritedModeId = existingLocal?.lastModeId;
 
-    // If continuing a conversation created on Web/Mobile/Desktop app that is
-    // not yet in our local store, look up its latest turn cursor from the server.
-    if (targetConversationId && (!parentResponseId || !parentChoiceId)) {
-      const history = await this.getSession(targetConversationId, { limit: 5 });
-      const lastTurn = history.turns.at(-1);
-      if (lastTurn) {
-        parentResponseId = lastTurn.responseId;
-        parentChoiceId = lastTurn.choiceId;
-        inheritedModeId = inheritedModeId ?? lastTurn.modeId;
+    // Sync latest turn cursor from the server when continuing a conversation so
+    // turns added via Gemini Web/Mobile/Desktop don't cause silent branching.
+    if (targetConversationId) {
+      try {
+        const history = await this.getSession(targetConversationId, { limit: 1 });
+        const lastTurn = history.turns.at(-1);
+        if (lastTurn) {
+          parentResponseId = lastTurn.responseId || parentResponseId;
+          parentChoiceId = lastTurn.choiceId || parentChoiceId;
+          inheritedModeId = inheritedModeId ?? lastTurn.modeId;
+        }
+      } catch (err) {
+        if (!parentResponseId || !parentChoiceId) throw err;
       }
     }
 
@@ -512,10 +569,6 @@ export class GeminiAssistantClient {
         throw new Error(
           `Thinking level ${id} is not supported for mode "${resolvedMode.name}". Supported: ${list}.`,
         );
-      } else if (supported && supported.length === 0) {
-        throw new Error(
-          `Mode "${resolvedMode.name}" does not support selecting a thinkingLevel.`,
-        );
       }
       resolvedThinkingLevel = id;
     }
@@ -540,28 +593,41 @@ export class GeminiAssistantClient {
 
     const uploadedAttachments: UploadedAttachment[] = [];
     if (options.files && options.files.length > 0) {
-      await this.withAutoRecovery(async (wiz) => {
-        uploadedAttachments.length = 0;
-        for (const f of options.files!) {
-          uploadedAttachments.push(await uploadLocalFile(this.http, wiz, f));
-        }
-      });
+      await this.withAutoRecovery(
+        async (wiz) => {
+          uploadedAttachments.length = 0;
+          for (const f of options.files!) {
+            uploadedAttachments.push(await uploadLocalFile(this.http, wiz, f));
+          }
+        },
+        { idempotent: false },
+      );
     }
 
-    const result: ProcessSessionResult = await this.withAutoRecovery((wiz) =>
-      runStreamGenerateTurn(this.http, this.cookieStore, wiz, {
-        prompt: effectivePrompt,
-        modeId: resolvedMode.id,
-        modeCategory: resolvedMode.detail?.modeCategory,
-        thinkingLevel: resolvedThinkingLevel,
-        featureModeIds: resolvedTool ? [resolvedTool.featureModeId] : undefined,
-        attachments:
-          uploadedAttachments.length > 0 ? uploadedAttachments : undefined,
-        conversationId: targetConversationId,
-        responseId: parentResponseId,
-        choiceId: parentChoiceId,
-        locale: wiz.locale,
-      }),
+    const protocol = this.schemaRegistry.getProtocol();
+    const result: ProcessSessionResult = await this.withAutoRecovery(
+      (wiz) =>
+        runStreamGenerateTurn(
+          this.http,
+          this.cookieStore,
+          wiz,
+          {
+            prompt: effectivePrompt,
+            modeId: resolvedMode.id,
+            modeVariantId: resolvedMode.detail?.modeVariantId,
+            modeCategory: resolvedMode.detail?.modeCategory,
+            thinkingLevel: resolvedThinkingLevel,
+            featureModeIds: resolvedTool ? [resolvedTool.featureModeId] : undefined,
+            attachments:
+              uploadedAttachments.length > 0 ? uploadedAttachments : undefined,
+            conversationId: targetConversationId,
+            responseId: parentResponseId,
+            choiceId: parentChoiceId,
+            locale: wiz.locale,
+          },
+          protocol,
+        ),
+      { idempotent: false },
     );
 
     const finalConversationId =

@@ -72,10 +72,14 @@ export function parseWizGlobalDataFromHtml(html: string): Record<string, unknown
 }
 
 export function extractBundleUrlsFromHtml(html: string): string[] {
-  const matches = html.match(
-    /https:\/\/gemini\.gstatic\.com\/_\/mss\/boq-gemini-web-uiserver\/_\/js\/[^\s"'<>\\]+/g,
-  );
-  if (!matches) return [];
+  const matches = [
+    ...(html.match(
+      /https:\/\/[a-z0-9.-]*gstatic\.com\/[^"'<>\\\s]*\/_\/js\/[^\s"'<>\\]+/g,
+    ) ?? []),
+    ...(html.match(
+      /https:\/\/[^\s"'<>\\]+\bBardChatUi[^\s"'<>\\]*\bm=[^\s"'<>\\]+/g,
+    ) ?? []),
+  ];
   return [...new Set(matches)];
 }
 
@@ -124,10 +128,12 @@ export async function fetchWizBootstrap(
     );
   }
 
-  const buildLabel =
-    typeof wiz.cfb2h === "string"
-      ? wiz.cfb2h
-      : "boq_gemini-web-uiserver_20261125.05_p0";
+  const buildLabel = typeof wiz.cfb2h === "string" ? wiz.cfb2h : "";
+  if (!buildLabel) {
+    throw new Error(
+      "Missing cfb2h buildLabel in WIZ_global_data (Gemini page bootstrap format may have changed).",
+    );
+  }
   const fSid = typeof wiz.FdrFJe === "string" ? wiz.FdrFJe : "";
   const apiKey = typeof wiz.d2zJAe === "string" ? wiz.d2zJAe : "";
   const serverToken = typeof wiz.PI9WOb === "string" ? wiz.PI9WOb : "";

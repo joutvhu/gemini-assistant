@@ -49,7 +49,12 @@ export class BrowserHttpClient {
       "accept-language": "en-US,en;q=0.9,vi;q=0.8",
       "sec-ch-ua": this.profile.secChUa,
       "sec-ch-ua-mobile": "?0",
-      "sec-ch-ua-platform": '"Windows"',
+      "sec-ch-ua-platform":
+        process.platform === "darwin"
+          ? '"macOS"'
+          : process.platform === "linux"
+            ? '"Linux"'
+            : '"Windows"',
     };
     if (!isGemini) {
       headers["origin"] = "https://gemini.google.com";
@@ -100,7 +105,7 @@ export class BrowserHttpClient {
           ? res.headers.getSetCookie()
           : [];
       if (setCookies.length > 0) {
-        this.cookieStore.applySetCookies(url, setCookies);
+        await this.cookieStore.applySetCookies(url, setCookies);
       }
 
       return {

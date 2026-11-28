@@ -79,7 +79,9 @@ function resolveModeName(
   cachedModes?: GeminiMode[] | null,
 ): string | undefined {
   if (!modeId) return undefined;
-  const cached = cachedModes?.find((m) => m.id === modeId);
+  const cached = cachedModes?.find(
+    (m) => m.id === modeId || m.modeVariantId === modeId,
+  );
   if (cached) return cached.name;
   return KNOWN_MODE_NAMES[modeId] ?? modeId;
 }
@@ -218,7 +220,16 @@ export function formatMcpCapabilities(
     });
   }
 
-  for (const [fidStr, toolName] of Object.entries(PRIMARY_TOOL_BY_FEATURE_ID)) {
+  const dynamicToolByFeatureId: Record<number, string> = {
+    ...PRIMARY_TOOL_BY_FEATURE_ID,
+  };
+  for (const [enumName, fid] of Object.entries(caps.enums.featureModes)) {
+    if (PRIMARY_TOOL_BY_ENUM_NAME[enumName]) {
+      dynamicToolByFeatureId[fid] = PRIMARY_TOOL_BY_ENUM_NAME[enumName];
+    }
+  }
+
+  for (const [fidStr, toolName] of Object.entries(dynamicToolByFeatureId)) {
     const fid = Number(fidStr);
     const budget = budgetByFeatureId.get(fid);
     if (!budget || grouped.has(toolName)) continue;

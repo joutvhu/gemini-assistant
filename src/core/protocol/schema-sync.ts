@@ -10,6 +10,40 @@ export interface GeminiEnums {
   modeCategories: Record<string, number>;
 }
 
+export interface Ext525001261FieldMap {
+  requestSource: number;
+  modeId: number;
+  locale: number;
+  isTemporaryChat: number;
+  modeCategory: number;
+  thinkingLevel: number;
+  hub: number;
+  buildLabelContainer: number;
+  modeVariantId: number;
+  routingVariantId: number;
+  timezone: number;
+}
+
+export interface StreamGenerateReqFieldMap {
+  featureModes: number;
+  requestedModeCategory: number;
+  thinkingLevel: number;
+}
+
+export interface UserStatusFieldMap {
+  /** 1-based proto field numbers (0-based array index = field - 1) */
+  modesList: number;
+  accountCapabilities: number;
+  tools: number;
+  policyRoot: number;
+}
+
+export interface ProtocolSchemaMap {
+  ext525001261: Ext525001261FieldMap;
+  streamGenerateReq: StreamGenerateReqFieldMap;
+  userStatus: UserStatusFieldMap;
+}
+
 export interface GeminiSchema {
   buildLabel: string;
   syncedAt: string;
@@ -18,6 +52,7 @@ export interface GeminiSchema {
   processSessionPath: string;
   waaApiKey?: string;
   enums?: GeminiEnums;
+  protocol?: ProtocolSchemaMap;
 }
 
 /**
@@ -78,13 +113,69 @@ export const BASELINE_ENUMS: GeminiEnums = {
   },
 };
 
+export const BASELINE_PROTOCOL: ProtocolSchemaMap = {
+  ext525001261: {
+    requestSource: 1,
+    modeId: 5,
+    locale: 7,
+    isTemporaryChat: 8,
+    modeCategory: 15,
+    thinkingLevel: 16,
+    hub: 17,
+    buildLabelContainer: 18,
+    modeVariantId: 25,
+    routingVariantId: 26,
+    timezone: 28,
+  },
+  streamGenerateReq: {
+    featureModes: 56,
+    requestedModeCategory: 80,
+    thinkingLevel: 81,
+  },
+  userStatus: {
+    modesList: 16,
+    accountCapabilities: 18,
+    tools: 20,
+    policyRoot: 25,
+  },
+};
+
+function extractBalancedBracket(source: string, startIdx: number): string | null {
+  let depth = 0;
+  let inString = false;
+  let quote = "";
+  let escaped = false;
+  for (let i = startIdx; i < source.length; i++) {
+    const ch = source[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === quote) inString = false;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inString = true;
+      quote = ch;
+    } else if (ch === "[") {
+      depth++;
+    } else if (ch === "]") {
+      depth--;
+      if (depth === 0) return source.slice(startIdx, i + 1);
+    }
+  }
+  return null;
+}
+
 export function extractEnumsFromBundle(jsText: string): Partial<GeminiEnums> {
   const out: Partial<GeminiEnums> = {};
 
   // 1. assistant.lamda.FeatureMode descriptor JSON: '[null,[["FEATURE_MODE_...",1],...]]'
   const fmIdx = jsText.indexOf('"assistant.lamda.FeatureMode"');
   if (fmIdx !== -1) {
-    const slice = jsText.slice(fmIdx, fmIdx + 2500);
+    const arrStart = jsText.indexOf("[", fmIdx);
+    const balanced =
+      arrStart !== -1 ? extractBalancedBracket(jsText, arrStart) : null;
+    const slice = balanced ?? jsText.slice(fmIdx, fmIdx + 12_000);
     const fmMap: Record<string, number> = {};
     for (const m of slice.matchAll(/\["(FEATURE_MODE_[A-Z0-9_]+)",(\d+)/g)) {
       fmMap[m[1]] = Number(m[2]);
@@ -92,7 +183,7 @@ export function extractEnumsFromBundle(jsText: string): Partial<GeminiEnums> {
     if (Object.keys(fmMap).length > 0) out.featureModes = fmMap;
   }
 
-  // 2. THINKING_LEVEL_* map
+  // 2. THINKING_LEVEL_* map (object literal or switch)
   const tlMatch = jsText.match(/\{THINKING_LEVEL_UNSPECIFIED:0[^}]+\}/);
   if (tlMatch) {
     const tlMap: Record<string, number> = {};
@@ -102,8 +193,10 @@ export function extractEnumsFromBundle(jsText: string): Partial<GeminiEnums> {
     if (Object.keys(tlMap).length > 0) out.thinkingLevels = tlMap;
   }
 
-  // 3. MODE_CATEGORY_* map
-  const mcMatch = jsText.match(/\{MODE_CATEGORY_[A-Z0-9_]+:\d+[^}]+\}/);
+  // 3. MODE_CATEGORY_* map (prefer Object.entries({MODE_CATEGORY_UNSPECIFIED:0,...}))
+  const mcMatch =
+    jsText.match(/\{MODE_CATEGORY_UNSPECIFIED:0[^}]+\}/) ??
+    jsText.match(/\{MODE_CATEGORY_[A-Z0-9_]+:\d+[^}]+\}/);
   if (mcMatch) {
     const mcMap: Record<string, number> = {};
     for (const m of mcMatch[0].matchAll(/(MODE_CATEGORY_[A-Z0-9_]+):(\d+)/g)) {
@@ -117,15 +210,162 @@ export function extractEnumsFromBundle(jsText: string): Partial<GeminiEnums> {
 
 export function extractRpcIdsFromBundle(jsText: string): Record<string, string> {
   const out: Record<string, string> = {};
-  const regex =
-    /\{kc:"([A-Za-z0-9_]+)",rc:[^}]*?\/BardFrontendService\.([A-Za-z0-9_]+)[^}]*\}/g;
-  for (const match of jsText.matchAll(regex)) {
-    const rpcid = match[1];
-    const method = match[2];
-    if (rpcid && method) {
-      out[method] = rpcid;
+  // Anchor on literal "/BardFrontendService.<MethodName>" inside RPC descriptor objects
+  // regardless of minified property names (historically kc / rc).
+  const anchorRegex = /\/BardFrontendService\.([A-Za-z0-9_]+)/g;
+  for (const match of jsText.matchAll(anchorRegex)) {
+    const method = match[1];
+    if (!method) continue;
+    const idx = match.index ?? -1;
+    if (idx === -1) continue;
+    const windowStart = Math.max(0, idx - 180);
+    const before = jsText.slice(windowStart, idx);
+    const objStart = before.lastIndexOf("{");
+    if (objStart === -1) continue;
+    const snippet = jsText.slice(windowStart + objStart, Math.min(jsText.length, idx + 80));
+    const rpcMatch =
+      snippet.match(/\bkc:"([A-Za-z0-9_]{4,10})"/) ??
+      snippet.match(/[a-zA-Z0-9_$]+:"([A-Za-z0-9_]{5,8})",[a-zA-Z0-9_$]+:/);
+    if (rpcMatch?.[1]) {
+      out[method] = rpcMatch[1];
     }
   }
+  return out;
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function resolveSetterFieldNumber(jsText: string, fnName: string): number | undefined {
+  const m = jsText.match(
+    new RegExp(
+      `${escapeRegExp(fnName)}=function\\([a-z],[a-z]\\)\\{return _\\.[a-zA-Z0-9_$]+\\([a-z],(\\d+),[a-z]\\)\\}`,
+    ),
+  );
+  return m ? Number(m[1]) : undefined;
+}
+
+export function extractProtocolFromBundle(jsText: string): Partial<ProtocolSchemaMap> {
+  const out: Partial<ProtocolSchemaMap> = {};
+
+  // 1. x-goog-ext-525001261-bin builder (anchored on unobfuscated keys modeId/modeVariantId/thinkingLevel/cfb2h)
+  const kicIdx = jsText.indexOf("b.modeVariantId)");
+  if (kicIdx !== -1) {
+    const slice = jsText.slice(Math.max(0, kicIdx - 1200), Math.min(jsText.length, kicIdx + 800));
+    const ext: Partial<Ext525001261FieldMap> = {};
+
+    const modeIdFn = slice.match(/b\.modeId\)&&([a-zA-Z0-9_$.]+)\(a,b\.modeId\)/)?.[1];
+    if (modeIdFn) {
+      const f = resolveSetterFieldNumber(jsText, modeIdFn);
+      if (f) ext.modeId = f;
+    }
+
+    const tmpFn = slice.match(/b\.isTemporaryChat\)!==void 0&&([a-zA-Z0-9_$.]+)\(a,b\.isTemporaryChat\)/)?.[1];
+    if (tmpFn) {
+      const f = resolveSetterFieldNumber(jsText, tmpFn);
+      if (f) ext.isTemporaryChat = f;
+    }
+
+    const modeCatFn = slice.match(/b==null\?void 0:b\.modeCategory\)[\s\S]{0,140}?([a-zA-Z0-9_$.]+)\(a,q\)/)?.[1];
+    if (modeCatFn) {
+      const f = resolveSetterFieldNumber(jsText, modeCatFn);
+      if (f) ext.modeCategory = f;
+    }
+
+    const tlMatch = slice.match(/b==null\?void 0:b\.thinkingLevel\),q!==void 0&&_\.[a-zA-Z0-9_$]+\(a,(\d+),q\)/);
+    if (tlMatch) ext.thinkingLevel = Number(tlMatch[1]);
+
+    const mvMatch = slice.match(/b\.modeVariantId\)&&_\.[a-zA-Z0-9_$]+\(a,(\d+),b\.modeVariantId\)/);
+    if (mvMatch) ext.modeVariantId = Number(mvMatch[1]);
+
+    const rvMatch = slice.match(/b\.routingVariantId\)&&_\.[a-zA-Z0-9_$]+\(a,(\d+),b\.routingVariantId\)/);
+    if (rvMatch) ext.routingVariantId = Number(rvMatch[1]);
+
+    const hubMatch = slice.match(/b==null\?void 0:b\.hub\)[\s\S]{0,80}?_\.[a-zA-Z0-9_$]+\(a,(\d+),q\)/);
+    if (hubMatch) ext.hub = Number(hubMatch[1]);
+
+    const blMatch = slice.match(/c\("cfb2h"\)[\s\S]{0,120}?_\.l\(a,[a-zA-Z0-9_$.]+,(\d+)\)/);
+    if (blMatch) ext.buildLabelContainer = Number(blMatch[1]);
+
+    const tzMatch = slice.match(/resolvedOptions\(\)\.timeZone[\s\S]{0,120}?_\.[a-zA-Z0-9_$]+\(a,(\d+),g\)/);
+    if (tzMatch) ext.timezone = Number(tzMatch[1]);
+
+    const rsMatch = slice.match(/b\.requestSource\)[\s\S]{0,120}?_\.[a-zA-Z0-9_$]+\(a,(\d+),g\)/);
+    if (rsMatch) ext.requestSource = Number(rsMatch[1]);
+
+    const localeMatch = slice.match(/b\.locale\)[\s\S]{0,60}?_\.Ng\(a,(\d+)\)/);
+    if (localeMatch) {
+      ext.locale = Number(localeMatch[1]);
+    } else {
+      const xvClassMatch = jsText.match(
+        /class extends _\.k\{constructor\(a\)\{super\(a\)\}getRequestSource\(\)\{return _\.bg\(this,(\d+)\)\}setLocale\([a-z]\)\{return _\.[a-zA-Z0-9_$]+\(this,(\d+),/,
+      );
+      if (xvClassMatch) {
+        ext.requestSource = Number(xvClassMatch[1]);
+        ext.locale = Number(xvClassMatch[2]);
+      }
+    }
+
+    if (Object.keys(ext).length > 0) {
+      out.ext525001261 = { ...BASELINE_PROTOCOL.ext525001261, ...ext };
+    }
+  }
+
+  // 2. StreamGenerateRequest builder (anchored on unobfuscated .thinkingLevel & .requestedModeCategory)
+  const sgMatch = jsText.match(
+    /a\.thinkingLevel&&_\.[a-zA-Z0-9_$]+\([a-zA-Z0-9_$]+,(\d+),[a-zA-Z0-9_$]+\(a\.thinkingLevel\)\);a\.requestedModeCategory&&_\.[a-zA-Z0-9_$]+\([a-zA-Z0-9_$]+,(\d+),/,
+  );
+  if (sgMatch) {
+    out.streamGenerateReq = {
+      ...BASELINE_PROTOCOL.streamGenerateReq,
+      thinkingLevel: Number(sgMatch[1]),
+      requestedModeCategory: Number(sgMatch[2]),
+    };
+  }
+
+  // 3. GetUserStatus parser (anchored on GetUserStatus observable pipeline)
+  const gusIdx = jsText.indexOf('.pipe(_.kD("GetUserStatus")');
+  if (gusIdx !== -1) {
+    const fnName = jsText
+      .slice(gusIdx, gusIdx + 120)
+      .match(/([a-zA-Z0-9_$]+)\(this,b\)/)?.[1];
+    if (fnName) {
+      const defMatch = jsText.match(
+        new RegExp(`${escapeRegExp(fnName)}=function\\(a,b\\)\\{([\\s\\S]{0,900})\\n`),
+      );
+      const body = defMatch?.[1] ?? "";
+      const modesMatch = body.match(/([a-zA-Z_$])=_\.Jf\(b,[^,]+,(\d+),void 0\)\.map/);
+      const modesVar = modesMatch?.[1];
+      const capsMatch = body.match(/_\.eg\(b,(\d+)\)/);
+      const toolsMatch = body.match(/_\.Jf\(b,[^,]+,(\d+),void 0\)\)==null\?void 0:/);
+      let policyField: number | undefined;
+      for (const m of body.matchAll(/([a-zA-Z_$])=_\.l\(b,[^,]+,(\d+)\)/g)) {
+        const varName = m[1];
+        const fieldNum = Number(m[2]);
+        if (modesVar && body.includes(`(${varName},${modesVar},`)) {
+          policyField = fieldNum;
+          break;
+        }
+      }
+      if (policyField !== undefined || modesMatch || capsMatch || toolsMatch) {
+        out.userStatus = {
+          modesList: modesMatch
+            ? Number(modesMatch[2])
+            : BASELINE_PROTOCOL.userStatus.modesList,
+          accountCapabilities: capsMatch
+            ? Number(capsMatch[1])
+            : BASELINE_PROTOCOL.userStatus.accountCapabilities,
+          tools: toolsMatch
+            ? Number(toolsMatch[1])
+            : BASELINE_PROTOCOL.userStatus.tools,
+          policyRoot:
+            policyField ?? BASELINE_PROTOCOL.userStatus.policyRoot,
+        };
+      }
+    }
+  }
+
   return out;
 }
 
@@ -209,11 +449,33 @@ export class SchemaRegistry {
         thinkingLevels: { ...BASELINE_ENUMS.thinkingLevels },
         modeCategories: { ...BASELINE_ENUMS.modeCategories },
       },
+      protocol: {
+        ext525001261: { ...BASELINE_PROTOCOL.ext525001261 },
+        streamGenerateReq: { ...BASELINE_PROTOCOL.streamGenerateReq },
+        userStatus: { ...BASELINE_PROTOCOL.userStatus },
+      },
     };
   }
 
   getSchema(): GeminiSchema {
     return this.current;
+  }
+
+  getProtocol(): ProtocolSchemaMap {
+    return {
+      ext525001261: {
+        ...BASELINE_PROTOCOL.ext525001261,
+        ...this.current.protocol?.ext525001261,
+      },
+      streamGenerateReq: {
+        ...BASELINE_PROTOCOL.streamGenerateReq,
+        ...this.current.protocol?.streamGenerateReq,
+      },
+      userStatus: {
+        ...BASELINE_PROTOCOL.userStatus,
+        ...this.current.protocol?.userStatus,
+      },
+    };
   }
 
   getEnums(): GeminiEnums {
@@ -263,7 +525,13 @@ export class SchemaRegistry {
   }
 
   getRpcId(methodName: keyof typeof BASELINE_RPCIDS | string): string {
-    return this.current.rpcids[methodName] ?? BASELINE_RPCIDS[methodName] ?? methodName;
+    const id = this.current.rpcids[methodName] ?? BASELINE_RPCIDS[methodName];
+    if (!id) {
+      throw new Error(
+        `Unknown RPC method "${methodName}". Run \`gemini-assistant sync-schema\` to update RPC IDs.`,
+      );
+    }
+    return id;
   }
 
   async syncForBootstrap(
@@ -273,9 +541,11 @@ export class SchemaRegistry {
   ): Promise<GeminiSchema> {
     if (
       !options.force &&
+      this.current.source === "bundle-sync" &&
       this.current.buildLabel === wiz.buildLabel &&
       Object.keys(this.current.rpcids).length >= Object.keys(BASELINE_RPCIDS).length &&
-      this.current.enums?.featureModes
+      this.current.enums?.featureModes &&
+      this.current.protocol?.ext525001261
     ) {
       return this.current;
     }
@@ -289,10 +559,11 @@ export class SchemaRegistry {
 
     const discoveredRpcids: Record<string, string> = {};
     const discoveredEnums: Partial<GeminiEnums> = {};
+    const discoveredProtocol: Partial<ProtocolSchemaMap> = {};
     let processSessionPath = "/v1/processSession";
     let waaApiKey = this.current.waaApiKey;
 
-    for (const url of orderedUrls.slice(0, 3)) {
+    for (const url of orderedUrls.slice(0, 4)) {
       try {
         const res = await http.request(url, {
           method: "GET",
@@ -306,13 +577,18 @@ export class SchemaRegistry {
         if (enums.featureModes) discoveredEnums.featureModes = enums.featureModes;
         if (enums.thinkingLevels) discoveredEnums.thinkingLevels = enums.thinkingLevels;
         if (enums.modeCategories) discoveredEnums.modeCategories = enums.modeCategories;
+        const proto = extractProtocolFromBundle(js);
+        if (proto.ext525001261) discoveredProtocol.ext525001261 = proto.ext525001261;
+        if (proto.streamGenerateReq) discoveredProtocol.streamGenerateReq = proto.streamGenerateReq;
+        if (proto.userStatus) discoveredProtocol.userStatus = proto.userStatus;
         const psPath = extractProcessSessionPathFromBundle(js);
         if (psPath) processSessionPath = psPath;
         const waa = extractWaaApiKeyFromBundle(js);
         if (waa) waaApiKey = waa;
         if (
           Object.keys(discoveredRpcids).length >= 10 &&
-          discoveredEnums.featureModes
+          discoveredEnums.featureModes &&
+          discoveredProtocol.ext525001261
         ) {
           break;
         }
@@ -321,10 +597,11 @@ export class SchemaRegistry {
       }
     }
 
+    const bundleSynced = Object.keys(discoveredRpcids).length > 0;
     const synced: GeminiSchema = {
-      buildLabel: wiz.buildLabel,
+      buildLabel: bundleSynced ? wiz.buildLabel : "",
       syncedAt: new Date().toISOString(),
-      source: Object.keys(discoveredRpcids).length > 0 ? "bundle-sync" : "baseline",
+      source: bundleSynced ? "bundle-sync" : "baseline",
       rpcids: {
         ...BASELINE_RPCIDS,
         ...discoveredRpcids,
@@ -343,6 +620,20 @@ export class SchemaRegistry {
         modeCategories: {
           ...BASELINE_ENUMS.modeCategories,
           ...discoveredEnums.modeCategories,
+        },
+      },
+      protocol: {
+        ext525001261: {
+          ...BASELINE_PROTOCOL.ext525001261,
+          ...discoveredProtocol.ext525001261,
+        },
+        streamGenerateReq: {
+          ...BASELINE_PROTOCOL.streamGenerateReq,
+          ...discoveredProtocol.streamGenerateReq,
+        },
+        userStatus: {
+          ...BASELINE_PROTOCOL.userStatus,
+          ...discoveredProtocol.userStatus,
         },
       },
     };

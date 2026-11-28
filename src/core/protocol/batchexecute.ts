@@ -1,6 +1,19 @@
 import { BrowserHttpClient } from "../transport/http-client.js";
-import { GeminiEnums, SchemaRegistry } from "./schema-sync.js";
+import {
+  BASELINE_ENUMS,
+  BASELINE_PROTOCOL,
+  GeminiEnums,
+  SchemaRegistry,
+  UserStatusFieldMap,
+} from "./schema-sync.js";
 import { AuthRequiredError, WizBootstrapData } from "./wiz-bootstrap.js";
+
+export class ProtocolDriftError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ProtocolDriftError";
+  }
+}
 
 export interface ThinkingLevelOption {
   id: number;
@@ -34,11 +47,13 @@ export interface GxuBudgetEntry {
 
 export interface GeminiMode {
   id: string;
+  modeVariantId?: string;
   name: string;
   subtitle?: string;
   description?: string;
   aliases: string[];
   modeCategory?: number;
+  modeCategoryName?: string;
   unlocked?: boolean;
   lockReason?: string;
   thinkingLevels?: ThinkingLevelOption[];
@@ -75,49 +90,74 @@ export interface BatchExecuteResult<T = unknown> {
   errorCode?: number;
 }
 
-const DEFAULT_MODE_ALIASES: Record<string, string[]> = {
-  "8c46e95b1a07cecc": ["auto", "default"],
-  "56fdd199312815e2": ["fast", "flash", "hydrogen"],
-  e6fa609c3fa255c0: ["thinking", "think", "neon"],
-  "95a4c0abcba24364": ["pro", "carbon", "coding"],
-};
+function inferAliases(
+  id: string,
+  name: string,
+  modeCategoryName?: string,
+): string[] {
+  const aliases = new Set<string>();
 
-function inferAliases(id: string, name: string, description?: string): string[] {
-  const aliases = new Set<string>(DEFAULT_MODE_ALIASES[id] ?? []);
-  const hay = `${name} ${description ?? ""}`.toLowerCase();
-  if (hay.includes("tự động") || hay.includes("auto")) aliases.add("auto");
-  if (
-    hay.includes("hydrogen") ||
-    hay.includes("fast") ||
-    hay.includes("flash") ||
-    hay.includes("hằng ngày")
-  ) {
-    aliases.add("fast");
-    aliases.add("flash");
+  // 1. Primary: derive semantic aliases from server-provided modeCategory enum
+  switch (modeCategoryName) {
+    case "MODE_CATEGORY_AUTO":
+      aliases.add("auto");
+      aliases.add("default");
+      break;
+    case "MODE_CATEGORY_FAST":
+      aliases.add("fast");
+      aliases.add("flash");
+      break;
+    case "MODE_CATEGORY_FAST_DYNAMIC_THINKING":
+      aliases.add("fast");
+      break;
+    case "MODE_CATEGORY_FLASH_LITE":
+      aliases.add("flash-lite");
+      break;
+    case "MODE_CATEGORY_FLASH_PLUS":
+      aliases.add("flash");
+      aliases.add("fast");
+      break;
+    case "MODE_CATEGORY_THINKING":
+      aliases.add("thinking");
+      aliases.add("think");
+      break;
+    case "MODE_CATEGORY_PRO":
+      aliases.add("pro");
+      break;
+    case "MODE_CATEGORY_ULTRA":
+      aliases.add("ultra");
+      break;
   }
-  if (
-    hay.includes("neon") ||
-    hay.includes("thinking") ||
-    hay.includes("phân tích sâu")
-  ) {
-    aliases.add("thinking");
-  }
-  if (
-    hay.includes("carbon") ||
-    hay.includes("pro") ||
-    hay.includes("lập trình") ||
-    hay.includes("coding")
-  ) {
-    aliases.add("pro");
-  }
-  const slug = name
+
+  // 2. Match whole words on `name` ONLY (never `description`, so words like
+  // "problem" or "automatically" in descriptions never cause false matches).
+  const normalizedName = name
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/[đĐ]/g, "d")
-    .toLowerCase()
+    .toLowerCase();
+
+  if (/\bauto\b|\btu dong\b/.test(normalizedName)) {
+    aliases.add("auto");
+    aliases.add("default");
+  }
+  if (/\b(fast|flash|hydrogen)\b|\bnhanh\b/.test(normalizedName)) {
+    aliases.add("fast");
+    aliases.add("flash");
+  }
+  if (/\b(thinking|think|neon)\b|\btu duy\b/.test(normalizedName)) {
+    aliases.add("thinking");
+    aliases.add("think");
+  }
+  if (/\b(pro|carbon)\b/.test(normalizedName)) {
+    aliases.add("pro");
+  }
+
+  const slug = normalizedName
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "");
   if (slug) aliases.add(slug);
+  if (aliases.size === 0) aliases.add(id);
   return [...aliases];
 }
 
@@ -159,7 +199,9 @@ export function parseBatchExecuteResponse(
     }
   }
 
-  throw new Error(`No wrb.fr frame found for rpcid "${targetRpcid}"`);
+  throw new ProtocolDriftError(
+    `No wrb.fr frame found for rpcid "${targetRpcid}"`,
+  );
 }
 
 export async function callBatchExecute<T = unknown>(
@@ -175,7 +217,7 @@ export async function callBatchExecute<T = unknown>(
   url.searchParams.set("source-path", sourcePath);
   url.searchParams.set("bl", wiz.buildLabel);
   if (wiz.fSid) url.searchParams.set("f.sid", wiz.fSid);
-  url.searchParams.set("hl", wiz.locale || "vi");
+  url.searchParams.set("hl", wiz.locale || "en");
   url.searchParams.set("_reqid", String(Math.floor(100_000 + Math.random() * 899_999)));
   url.searchParams.set("rt", "c");
 
@@ -244,34 +286,53 @@ function parseThinkingLevelEntries(
 export function parseUserStatusResponse(
   data: unknown,
   enums?: GeminiEnums,
+  userStatusFields?: Partial<UserStatusFieldMap>,
 ): AccountCapabilitiesData {
+  const fields = { ...BASELINE_PROTOCOL.userStatus, ...userStatusFields };
   const arr = Array.isArray(data) ? data : [];
-  const rawList = Array.isArray(arr[15]) ? arr[15] : [];
-  const accountCapabilities = Array.isArray(arr[17])
-    ? arr[17].filter((x): x is number => typeof x === "number")
+  const rawList = Array.isArray(arr[fields.modesList - 1])
+    ? (arr[fields.modesList - 1] as unknown[])
+    : [];
+  const rawCapsArr = arr[fields.accountCapabilities - 1];
+  const accountCapabilities = Array.isArray(rawCapsArr)
+    ? rawCapsArr.filter((x): x is number => typeof x === "number")
     : [];
 
-  const thinkingNames = invertEnum(enums?.thinkingLevels ?? {
-    THINKING_LEVEL_STANDARD: 1,
-    THINKING_LEVEL_EXTENDED: 2,
-    THINKING_LEVEL_DEEP_THINK: 3,
-    THINKING_LEVEL_MEDIUM: 4,
-  });
-  const featureNames = invertEnum(enums?.featureModes ?? {});
+  const thinkingNames = invertEnum(
+    enums?.thinkingLevels ?? BASELINE_ENUMS.thinkingLevels,
+  );
+  const featureNames = invertEnum(
+    enums?.featureModes ?? BASELINE_ENUMS.featureModes,
+  );
+  const modeCategoryNames = invertEnum(
+    enums?.modeCategories ?? BASELINE_ENUMS.modeCategories,
+  );
 
-  // Fail-safe parse of data[24] (policyName + mode policy entries)
+  // Parse policy root (data[24], 1-based field 25) matching Gemini Web's `_.Aqd` / `_.xqd`.
+  // Inside entry[0] (`_.sqd`):
+  //   hdr[0] = id (field 1)
+  //   hdr[1] = modeCategory (field 2)
+  //   hdr[3] = modeVariantId (field 4)
+  //   hdr[4] = short title / e4 (field 5)
+  //   hdr[12] = full title (field 13)
+  //   hdr[13] = capabilities (field 14)
+  //   hdr[14] = lockTuple [1, reason] (field 15)
   interface PolicyInfo {
+    id?: string;
+    modeVariantId?: string;
+    modeCat?: number;
     unlocked: boolean;
     lockReason?: string;
     thinkingLevels: ThinkingLevelOption[];
     capabilities?: number[];
   }
+  const policyById = new Map<string, PolicyInfo>();
   const policyByCat = new Map<number, PolicyInfo>();
   const policyByName = new Map<string, PolicyInfo>();
   let policyName: string | undefined;
   let policyParsed = false;
 
-  const rawPolicy = arr[24];
+  const rawPolicy = arr[fields.policyRoot - 1];
   if (Array.isArray(rawPolicy) && Array.isArray(rawPolicy[1])) {
     if (typeof rawPolicy[0] === "string" && rawPolicy[0]) {
       policyName = rawPolicy[0];
@@ -280,9 +341,23 @@ export function parseUserStatusResponse(
     for (const entry of entries) {
       if (!Array.isArray(entry) || !Array.isArray(entry[0])) continue;
       const hdr = entry[0];
+      const policyId = typeof hdr[0] === "string" && hdr[0] ? hdr[0] : undefined;
       const modeCat = typeof hdr[1] === "number" ? hdr[1] : undefined;
-      const name = typeof hdr[4] === "string" ? hdr[4] : undefined;
-      if (modeCat === undefined && !name) continue;
+      const modeVariantId =
+        typeof hdr[3] === "string" && hdr[3] ? hdr[3] : undefined;
+      const shortTitle =
+        typeof hdr[4] === "string" && hdr[4] ? hdr[4] : undefined;
+      const fullTitle =
+        typeof hdr[12] === "string" && hdr[12] ? hdr[12] : undefined;
+      if (
+        !policyId &&
+        !modeVariantId &&
+        modeCat === undefined &&
+        !shortTitle &&
+        !fullTitle
+      ) {
+        continue;
+      }
       policyParsed = true;
 
       const lockTuple = Array.isArray(hdr[14]) ? hdr[14] : null;
@@ -301,33 +376,48 @@ export function parseUserStatusResponse(
       const mergeEntry = (existing: PolicyInfo | undefined): PolicyInfo => {
         if (!existing) {
           return {
+            id: policyId,
+            modeVariantId,
+            modeCat,
             unlocked: !isLocked,
             lockReason,
             thinkingLevels: levels,
             capabilities: caps,
           };
         }
-        // Prefer richer thinking level list if multiple variants exist for a category.
         const bestLevels =
           levels.length > existing.thinkingLevels.length
             ? levels
             : existing.thinkingLevels;
         return {
+          id: existing.id ?? policyId,
+          modeVariantId: existing.modeVariantId ?? modeVariantId,
+          modeCat: existing.modeCat ?? modeCat,
           unlocked: existing.unlocked || !isLocked,
-          lockReason: existing.unlocked ? undefined : existing.lockReason ?? lockReason,
+          lockReason: existing.unlocked
+            ? undefined
+            : (existing.lockReason ?? lockReason),
           thinkingLevels: bestLevels,
           capabilities: existing.capabilities ?? caps,
         };
       };
 
+      if (policyId) {
+        policyById.set(policyId, mergeEntry(policyById.get(policyId)));
+      }
+      if (modeVariantId) {
+        policyById.set(modeVariantId, mergeEntry(policyById.get(modeVariantId)));
+      }
       if (modeCat !== undefined) {
         policyByCat.set(modeCat, mergeEntry(policyByCat.get(modeCat)));
       }
-      if (name) {
-        policyByName.set(
-          name.toLowerCase(),
-          mergeEntry(policyByName.get(name.toLowerCase())),
-        );
+      if (shortTitle) {
+        const key = shortTitle.toLowerCase();
+        policyByName.set(key, mergeEntry(policyByName.get(key)));
+      }
+      if (fullTitle) {
+        const key = fullTitle.toLowerCase();
+        policyByName.set(key, mergeEntry(policyByName.get(key)));
       }
     }
   }
@@ -335,8 +425,8 @@ export function parseUserStatusResponse(
   const modes: GeminiMode[] = [];
   for (const item of rawList) {
     if (!Array.isArray(item) || typeof item[0] !== "string") continue;
-    const id = item[0];
-    const name = typeof item[1] === "string" ? item[1] : id;
+    const rawId = item[0];
+    const name = typeof item[1] === "string" ? item[1] : rawId;
     const subtitle = typeof item[2] === "string" ? item[2] : undefined;
     const description =
       typeof item[11] === "string"
@@ -345,13 +435,20 @@ export function parseUserStatusResponse(
           ? item[12]
           : subtitle;
     const modeCategory = typeof item[17] === "number" ? item[17] : undefined;
+    const modeCategoryName =
+      modeCategory !== undefined
+        ? modeCategoryNames.get(modeCategory)
+        : undefined;
     const rawCaps = Array.isArray(item[3])
       ? item[3].filter((x): x is number => typeof x === "number")
       : undefined;
 
     const pol =
+      policyById.get(rawId) ??
       (modeCategory !== undefined ? policyByCat.get(modeCategory) : undefined) ??
       policyByName.get(name.toLowerCase());
+
+    const effectiveId = pol?.modeVariantId ?? rawId;
 
     let unlocked: boolean | undefined;
     let lockReason: string | undefined;
@@ -360,19 +457,20 @@ export function parseUserStatusResponse(
         unlocked = pol.unlocked;
         lockReason = pol.lockReason;
       } else {
-        // When policy section parsed cleanly and omitted this mode, it is locked on this account.
         unlocked = false;
         lockReason = "not_in_account_policy";
       }
     }
 
     modes.push({
-      id,
+      id: effectiveId,
+      ...(pol?.modeVariantId ? { modeVariantId: pol.modeVariantId } : {}),
       name,
       subtitle,
       description,
-      aliases: inferAliases(id, name, description),
+      aliases: inferAliases(effectiveId, name, modeCategoryName),
       modeCategory,
+      modeCategoryName,
       unlocked,
       lockReason,
       thinkingLevels: pol?.thinkingLevels,
@@ -380,10 +478,11 @@ export function parseUserStatusResponse(
     });
   }
 
-  // Fail-safe parse of data[19] (CQg tool groups)
+  // Parse tools root (data[19], 1-based field 20)
   const tools: AccountToolGroup[] = [];
-  if (Array.isArray(arr[19])) {
-    for (const g of arr[19]) {
+  const rawTools = arr[fields.tools - 1];
+  if (Array.isArray(rawTools)) {
+    for (const g of rawTools) {
       if (!Array.isArray(g) || typeof g[0] !== "number") continue;
       const featureModeId = g[0];
       const kind = typeof g[1] === "number" ? g[1] : undefined;
@@ -431,7 +530,22 @@ export async function fetchUserStatusCapabilities(
 ): Promise<AccountCapabilitiesData> {
   const rpcid = schema.getRpcId("GetUserStatus");
   const res = await callBatchExecute<unknown[]>(http, wiz, rpcid, [1]);
-  return parseUserStatusResponse(res.data, schema.getEnums());
+  if (res.errorCode !== undefined) {
+    throw new ProtocolDriftError(
+      `GetUserStatus (${rpcid}) failed with RPC error ${res.errorCode}`,
+    );
+  }
+  const parsed = parseUserStatusResponse(
+    res.data,
+    schema.getEnums(),
+    schema.getProtocol().userStatus,
+  );
+  if (parsed.modes.length === 0) {
+    throw new ProtocolDriftError(
+      `GetUserStatus (${rpcid}) returned 0 modes — response structure may have changed.`,
+    );
+  }
+  return parsed;
 }
 
 export async function fetchAvailableModes(
@@ -451,6 +565,7 @@ export async function fetchGxuBudget(
   try {
     const rpcid = schema.getRpcId("CheckGxuBudget");
     const res = await callBatchExecute<unknown[]>(http, wiz, rpcid, []);
+    if (res.errorCode !== undefined) return null;
     const arr = Array.isArray(res.data) ? res.data : null;
     const rows = arr && Array.isArray(arr[1]) ? arr[1] : null;
     if (!rows) return null;
@@ -478,6 +593,7 @@ export async function fetchModeFeatureQuota(
   try {
     const rpcid = schema.getRpcId("CheckModeFeatureQuota");
     const res = await callBatchExecute<unknown[]>(http, wiz, rpcid, []);
+    if (res.errorCode !== undefined) return null;
     return Array.isArray(res.data) ? res.data : null;
   } catch {
     return null;
@@ -505,6 +621,11 @@ export async function listRemoteConversations(
     [null, null, 1, null, null, null, null, null, null, 1],
   ];
   const res = await callBatchExecute<unknown[]>(http, wiz, rpcid, payload);
+  if (res.errorCode !== undefined) {
+    throw new ProtocolDriftError(
+      `ListConversations (${rpcid}) failed with RPC error ${res.errorCode}`,
+    );
+  }
   const data = Array.isArray(res.data) ? res.data : [];
   const nextCursor = typeof data[1] === "string" ? data[1] : null;
   const items = Array.isArray(data[2]) ? data[2] : [];
@@ -548,6 +669,11 @@ export async function listConversationTurns(
     payload,
     `/app/${conversationId.replace(/^c_/, "")}`,
   );
+  if (res.errorCode !== undefined) {
+    throw new ProtocolDriftError(
+      `ListConversationTurns (${rpcid}) failed with RPC error ${res.errorCode}`,
+    );
+  }
 
   const data = Array.isArray(res.data) ? res.data : [];
   const rawTurns = Array.isArray(data[0]) ? data[0] : [];
@@ -567,9 +693,17 @@ export async function listConversationTurns(
 
     const respBlock = Array.isArray(raw[3]) ? raw[3] : [];
     const choices = Array.isArray(respBlock[0]) ? respBlock[0] : [];
-    const firstChoice = Array.isArray(choices[0]) ? choices[0] : [];
-    const choiceId = typeof firstChoice[0] === "string" ? firstChoice[0] : undefined;
-    const textParts = Array.isArray(firstChoice[1]) ? firstChoice[1] : [];
+    const selectedChoice =
+      choices.find(
+        (c): c is unknown[] =>
+          Array.isArray(c) &&
+          Array.isArray(c[1]) &&
+          typeof c[1][0] === "string" &&
+          c[1][0].length > 0,
+      ) ?? (Array.isArray(choices[0]) ? choices[0] : []);
+    const choiceId =
+      typeof selectedChoice[0] === "string" ? selectedChoice[0] : undefined;
+    const textParts = Array.isArray(selectedChoice[1]) ? selectedChoice[1] : [];
     const responseText =
       typeof textParts[0] === "string" ? textParts[0] : "";
 
@@ -581,6 +715,15 @@ export async function listConversationTurns(
       responseText,
       modeId,
     });
+  }
+
+  if (
+    rawTurns.length > 0 &&
+    turns.every((t) => !t.prompt && !t.responseText)
+  ) {
+    throw new ProtocolDriftError(
+      `ListConversationTurns (${rpcid}) returned ${rawTurns.length} turns but none parsed text/prompt — format may have changed.`,
+    );
   }
 
   // Server returns newest-first; reverse so callers receive chronological order.
@@ -639,6 +782,11 @@ export async function searchRemoteConversations(
 ): Promise<RemoteConversation[]> {
   const rpcid = schema.getRpcId("SearchConversations");
   const res = await callBatchExecute<unknown[]>(http, wiz, rpcid, [query]);
+  if (res.errorCode !== undefined) {
+    throw new ProtocolDriftError(
+      `SearchConversations (${rpcid}) failed with RPC error ${res.errorCode}`,
+    );
+  }
   return parseSearchConversationsResponse(res.data);
 }
 
@@ -679,6 +827,11 @@ export async function deleteRemoteConversation(
   const res = await callBatchExecute(http, wiz, rpcid, [conversationId]);
   if (res.errorCode !== undefined) {
     const batchRpcid = schema.getRpcId("BatchDeleteConversations");
-    await callBatchExecute(http, wiz, batchRpcid, [[conversationId]]);
+    const batchRes = await callBatchExecute(http, wiz, batchRpcid, [[conversationId]]);
+    if (batchRes.errorCode !== undefined) {
+      throw new Error(
+        `DeleteConversation (${res.errorCode}) and BatchDeleteConversations (${batchRes.errorCode}) both failed.`,
+      );
+    }
   }
 }
