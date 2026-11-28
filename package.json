@@ -1,0 +1,36 @@
+{
+  "name": "gemini-assistant",
+  "version": "0.1.0",
+  "description": "TypeScript CLI and MCP server integrating Gemini Web as an assistant for AI agents",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "gemini-assistant": "dist/cli/index.js",
+    "gemini-mcp": "dist/mcp/bin.js"
+  },
+  "files": [
+    "dist",
+    "!dist/test/**"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:tsc": "tsc",
+    "dev": "tsc --watch",
+    "test": "npm run build && node --test dist/test/*.test.js",
+    "probe": "npm run build && node dist/cli/index.js",
+    "local:pack": "node scripts/local-pkg.mjs pack",
+    "local:publish": "node scripts/local-pkg.mjs publish",
+    "local:uninstall": "node scripts/local-pkg.mjs uninstall"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "commander": "^14.0.0",
+    "impit": "^0.14.9",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.8.3"
+  }
+}

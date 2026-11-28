@@ -1,0 +1,10 @@
+node_modules/
+dist/
+*.har
+*.log
+*.tgz
+.env
+.env.*
+.gemini-assistant/
+.agents/
+tmp/

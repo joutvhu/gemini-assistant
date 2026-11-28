@@ -1,0 +1,130 @@
+import { Impit } from "impit";
+import { CookieStore } from "../auth/cookie-store.js";
+import { getDefaultBrowserProfile } from "../config/paths.js";
+
+export interface HttpResponse {
+  status: number;
+  ok: boolean;
+  headers: Headers;
+  text(): Promise<string>;
+  bytes(): Promise<Uint8Array>;
+}
+
+export interface HttpRequestOptions {
+  method?: "GET" | "POST";
+  headers?: Record<string, string>;
+  body?: string | Uint8Array;
+  redirect?: "follow" | "manual";
+  timeoutMs?: number;
+}
+
+export class BrowserHttpClient {
+  private readonly impit: Impit | null;
+  private readonly profile = getDefaultBrowserProfile();
+
+  constructor(private readonly cookieStore: CookieStore) {
+    try {
+      this.impit = new Impit({
+        browser: "chrome",
+        ignoreTlsErrors: false,
+      });
+    } catch {
+      this.impit = null;
+    }
+  }
+
+  get userAgent(): string {
+    return this.profile.userAgent;
+  }
+
+  get secChUa(): string {
+    return this.profile.secChUa;
+  }
+
+  getDefaultHeaders(targetUrl: string): Record<string, string> {
+    const u = new URL(targetUrl);
+    const isGemini = u.hostname === "gemini.google.com";
+    const headers: Record<string, string> = {
+      "user-agent": this.profile.userAgent,
+      "accept-language": "en-US,en;q=0.9,vi;q=0.8",
+      "sec-ch-ua": this.profile.secChUa,
+      "sec-ch-ua-mobile": "?0",
+      "sec-ch-ua-platform": '"Windows"',
+    };
+    if (!isGemini) {
+      headers["origin"] = "https://gemini.google.com";
+      headers["referer"] = "https://gemini.google.com/";
+    }
+    return headers;
+  }
+
+  async request(
+    url: string,
+    options: HttpRequestOptions = {},
+  ): Promise<HttpResponse> {
+    const method = options.method ?? "GET";
+    const cookieHeader = this.cookieStore.getCookieHeader(url);
+    const headers: Record<string, string> = {
+      ...this.getDefaultHeaders(url),
+      ...(options.headers ?? {}),
+    };
+    if (cookieHeader && !headers["cookie"] && !headers["Cookie"]) {
+      headers["cookie"] = cookieHeader;
+    }
+
+    const controller = new AbortController();
+    const timeoutMs = options.timeoutMs ?? 120_000;
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    if (typeof timer.unref === "function") timer.unref();
+
+    try {
+      const res = this.impit
+        ? await this.impit.fetch(url, {
+            method,
+            headers,
+            body: options.body as string | Uint8Array | undefined,
+            redirect: options.redirect ?? "follow",
+            timeout: timeoutMs,
+            signal: controller.signal,
+          })
+        : await fetch(url, {
+            method,
+            headers,
+            body: options.body as BodyInit | undefined,
+            redirect: options.redirect ?? "follow",
+            signal: controller.signal,
+          });
+
+      const setCookies =
+        typeof res.headers.getSetCookie === "function"
+          ? res.headers.getSetCookie()
+          : [];
+      if (setCookies.length > 0) {
+        this.cookieStore.applySetCookies(url, setCookies);
+      }
+
+      return {
+        status: res.status,
+        ok: res.ok,
+        headers: res.headers,
+        text: async () => {
+          try {
+            return await res.text();
+          } finally {
+            clearTimeout(timer);
+          }
+        },
+        bytes: async () => {
+          try {
+            return new Uint8Array(await res.arrayBuffer());
+          } finally {
+            clearTimeout(timer);
+          }
+        },
+      };
+    } catch (err) {
+      clearTimeout(timer);
+      throw err;
+    }
+  }
+}
