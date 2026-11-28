@@ -2,10 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   buildUpdateConversationTitlePayload,
-  parseSearchConversationsResponse,
-  parseUserStatusResponse,
-} from "../dist/core/protocol/batchexecute.js";
-import {
   formatMcpAskResponse,
   formatMcpCapabilities,
   formatMcpModes,
@@ -14,7 +10,9 @@ import {
   formatMcpSessionsList,
   formatMcpStatus,
   formatMcpSyncSchema,
-} from "../dist/mcp/format.js";
+  parseSearchConversationsResponse,
+  parseUserStatusResponse,
+} from "../dist/index.js";
 
 test("inferAliases normalizes Vietnamese diacritics instead of producing broken slugs", () => {
   const data = new Array(25).fill(null);

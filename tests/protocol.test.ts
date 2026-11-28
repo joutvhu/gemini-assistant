@@ -4,42 +4,30 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
-  CookieStore,
-  parseCookieImport,
-} from "../dist/core/auth/cookie-store.js";
-import { buildGoogleAuthorizationHeader } from "../dist/core/auth/sapisid.js";
-import { readInstalledDesktopProfile } from "../dist/core/config/paths.js";
-import {
-  parseBatchExecuteResponse,
-  parseUserStatusResponse,
-} from "../dist/core/protocol/batchexecute.js";
-import {
+  buildGoogleAuthorizationHeader,
   buildStreamGenerateInnerReq,
-  parseStreamGenerateResponse,
-} from "../dist/core/protocol/stream-generate.js";
-import {
+  CookieStore,
+  decodeProtoFields,
   encodeExt525001261,
   encodeProcessSessionInitPayload,
   encodeProcessSessionPromptPayload,
-  parseProcessSessionStream,
-} from "../dist/core/protocol/process-session.js";
-import {
-  decodeProtoFields,
-  fieldAsString,
-  fieldAsSubMessage,
-  findField,
-} from "../dist/core/protocol/protobuf.js";
-import {
+  extractBundleUrlsFromHtml,
   extractEnumsFromBundle,
   extractProcessSessionPathFromBundle,
   extractProtocolFromBundle,
   extractRpcIdsFromBundle,
-} from "../dist/core/protocol/schema-sync.js";
-import {
-  extractBundleUrlsFromHtml,
+  fieldAsString,
+  fieldAsSubMessage,
+  findField,
+  LocalSessionStore,
+  parseBatchExecuteResponse,
+  parseCookieImport,
+  parseProcessSessionStream,
+  parseStreamGenerateResponse,
+  parseUserStatusResponse,
   parseWizGlobalDataFromHtml,
-} from "../dist/core/protocol/wiz-bootstrap.js";
-import { LocalSessionStore } from "../dist/core/sessions/local-store.js";
+  readInstalledDesktopProfile,
+} from "../dist/index.js";
 
 test("protobuf roundtrip for ProcessSession payloads and headers", () => {
   const extB64 = encodeExt525001261({

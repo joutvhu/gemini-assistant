@@ -4,8 +4,9 @@
   "description": "TypeScript CLI and MCP server integrating Gemini Web as an assistant for AI agents",
   "type": "module",
   "main": "dist/index.js",
+  "types": "dist/index.d.ts",
   "bin": {
-    "gemini-assistant": "dist/cli/index.js"
+    "gemini-assistant": "dist/index.js"
   },
   "files": [
     "dist"
@@ -15,7 +16,7 @@
     "build:tsc": "tsc",
     "dev": "tsc --watch",
     "test": "npm run build && tsc -p tsconfig.test.json && node --test tests/*.test.ts",
-    "probe": "npm run build && node dist/cli/index.js",
+    "probe": "npm run build && node dist/index.js",
     "local:pack": "node scripts/local-pkg.mjs pack",
     "local:publish": "node scripts/local-pkg.mjs publish",
     "local:uninstall": "node scripts/local-pkg.mjs uninstall"

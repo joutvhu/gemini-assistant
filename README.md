@@ -25,7 +25,7 @@ npm run build
 To build and install globally into your `npm install -g` prefix without publishing to the npm registry:
 
 ```bash
-# Clean build, pack, and install globally (registers `gemini-assistant` and `gemini-mcp`)
+# Clean build, pack, and install globally (registers `gemini-assistant` for both CLI and `gemini-assistant mcp`)
 npm run local:publish
 
 # Clean build and generate a local .tgz tarball for inspection or manual install
@@ -39,47 +39,60 @@ npm run local:uninstall
 
 ```bash
 # Opens Edge/Chrome via CDP to sign in and capture Google session cookies
-node dist/cli/index.js auth login
+node dist/index.js auth login
 
 # Or import cookies from a JSON file or Cookie header
-node dist/cli/index.js auth import --file cookies.json
+node dist/index.js auth import --file cookies.json
 ```
 
 ### 2. Verify & Sync
 
 ```bash
-node dist/cli/index.js status --rotate --json
-node dist/cli/index.js modes --json
-node dist/cli/index.js sync-schema --json
+node dist/index.js status --rotate --json
+node dist/index.js modes --json
+node dist/index.js sync-schema --json
 ```
 
 ### 3. CLI Usage
 
 ```bash
 # Start a new session with a specific mode and local alias
-node dist/cli/index.js ask "Summarize tradeoffs between WebChannel and SSE" --mode thinking --alias webchannel-notes --json
+node dist/index.js ask "Summarize tradeoffs between WebChannel and SSE" --mode thinking --alias webchannel-notes --json
 
 # Continue an existing session (by alias or c_... conversationId) and switch mode
-node dist/cli/index.js ask "Turn that into a checklist" --session webchannel-notes --mode fast --json
+node dist/index.js ask "Turn that into a checklist" --session webchannel-notes --mode fast --json
 
 # List sessions (remote + local) and inspect turns
-node dist/cli/index.js sessions list --json
-node dist/cli/index.js sessions show webchannel-notes --json
+node dist/index.js sessions list --json
+node dist/index.js sessions show webchannel-notes --json
 
 # Interactive multi-turn REPL
-node dist/cli/index.js chat
+node dist/index.js chat
 ```
 
 ### 4. MCP Server Configuration
 
-Run via stdio (`gemini-mcp` or `node dist/mcp/bin.js`):
+Run via stdio using the unified `gemini-assistant` command (`gemini-assistant mcp`, or `node dist/index.js mcp`):
+
+```json
+{
+  "mcpServers": {
+    "gemini-assistant": {
+      "command": "gemini-assistant",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Or without global install:
 
 ```json
 {
   "mcpServers": {
     "gemini-assistant": {
       "command": "node",
-      "args": ["f:\\Documents\\Library\\AI\\gemini-web\\gemini-assistant\\dist\\mcp\\bin.js"]
+      "args": ["f:\\Documents\\Library\\AI\\gemini-web\\gemini-assistant\\dist\\index.js", "mcp"]
     }
   }
 }
@@ -88,6 +101,7 @@ Run via stdio (`gemini-mcp` or `node dist/mcp/bin.js`):
 Exposed MCP tools:
 - `gemini_status`
 - `gemini_list_modes`
+- `gemini_capabilities`
 - `gemini_list_sessions`
 - `gemini_get_session`
 - `gemini_search_sessions`

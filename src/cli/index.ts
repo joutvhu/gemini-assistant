@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 import { Command } from "commander";
 import fs from "node:fs";
 import readline from "node:readline/promises";
@@ -14,416 +13,459 @@ function printOutput(data: unknown, asJson?: boolean, humanFn?: () => void): voi
   humanFn();
 }
 
-function getAccountIndex(cmd: Command): number {
+export function getAccountIndex(cmd: Command): number {
   const opts = cmd.optsWithGlobals<{ account?: string }>();
-  const idx = Number.parseInt(opts.account ?? "0", 10);
+  const raw = opts.account ?? process.env.GEMINI_ACCOUNT_INDEX ?? "0";
+  const idx = Number.parseInt(raw, 10);
   return Number.isNaN(idx) ? 0 : idx;
 }
 
-const program = new Command();
+export function createCliProgram(): Command {
+  const program = new Command();
 
-program
-  .name("gemini-assistant")
-  .description("CLI & MCP server integrating Gemini Web as an agent assistant")
-  .version("0.1.0")
-  .option("-a, --account <index>", "Google multi-account index (default: 0)", "0");
-
-// --- auth ---
-const authCmd = program.command("auth").description("Manage Google session auth");
-
-authCmd
-  .command("login")
-  .description("Open Chrome/Edge cleanly to sign in to Gemini, then capture cookies")
-  .option("-b, --browser <type>", "auto | chrome | edge", "auto")
-  .option("--timeout <ms>", "Login timeout in ms", "300000")
-  .option("--json", "Output JSON")
-  .action(async (opts, cmd) => {
-    const client = new GeminiAssistantClient(getAccountIndex(cmd));
-    const summary = await client.login({
-      browser: opts.browser,
-      timeoutMs: Number.parseInt(opts.timeout, 10) || 300_000,
-      onStatus: (msg) => {
-        if (!opts.json) console.error(msg);
-      },
-    });
-    printOutput(summary, opts.json, () => {
-      console.log(`Authenticated! Stored ${summary.totalCookies} cookies.`);
-      if (summary.missingRecommended.length > 0) {
-        console.log(
-          `Warning: missing recommended cookies: ${summary.missingRecommended.join(", ")}`,
-        );
-      }
-    });
-  });
-
-authCmd
-  .command("import")
-  .description("Import cookies from a JSON file, raw Cookie header, or stdin")
-  .option("-f, --file <path>", "Path to cookie JSON or text file")
-  .option("-c, --cookie <header>", "Inline Cookie header or JSON string")
-  .option("--json", "Output JSON")
-  .action(async (opts, cmd) => {
-    const client = new GeminiAssistantClient(getAccountIndex(cmd));
-    let raw = "";
-    if (opts.file) {
-      raw = fs.readFileSync(opts.file, "utf8");
-    } else if (opts.cookie) {
-      raw = opts.cookie;
-    } else {
-      const chunks: Buffer[] = [];
-      for await (const chunk of process.stdin) {
-        chunks.push(Buffer.from(chunk));
-      }
-      raw = Buffer.concat(chunks).toString("utf8");
-    }
-    const summary = client.importCookies(raw);
-    printOutput(summary, opts.json, () => {
-      console.log(`Imported cookies. Total stored: ${summary.totalCookies}`);
-      console.log(
-        `PSID=${summary.hasPsid}, PSIDTS=${summary.hasPsidTs}, SAPISID=${summary.hasSapisid}`,
-      );
-    });
-  });
-
-authCmd
-  .command("rotate")
-  .description("Rotate Google session cookies now")
-  .option("--json", "Output JSON")
-  .action(async (opts, cmd) => {
-    const client = new GeminiAssistantClient(getAccountIndex(cmd));
-    const res = await client.rotateCookies();
-    printOutput(res, opts.json, () => {
-      console.log(
-        `RotateCookies HTTP ${res.status} (rotated=${res.rotated}, updated=${res.updatedCookieNames.join(", ") || "none"})`,
-      );
-    });
-  });
-
-authCmd
-  .command("logout")
-  .description("Clear locally stored encrypted cookies")
-  .action((_opts, cmd) => {
-    const client = new GeminiAssistantClient(getAccountIndex(cmd));
-    client.logout();
-    console.log("Cleared stored cookies.");
-  });
-
-// --- status & sync ---
-program
-  .command("status")
-  .description("Show authentication, desktop profile, and synced schema status")
-  .option("--rotate", "Test RotateCookies endpoint", false)
-  .option("--json", "Output JSON")
-  .action(async (opts, cmd) => {
-    const client = new GeminiAssistantClient(getAccountIndex(cmd));
-    const status = await client.status({ testRotate: Boolean(opts.rotate) });
-    printOutput(status, opts.json, () => {
-      console.log(`Data dir:       ${status.dataDir}`);
-      console.log(
-        `Desktop app:    ${status.desktopProfile ? `v${status.desktopProfile.appVersion} (${status.desktopProfile.installDir})` : "not detected"}`,
-      );
-      console.log(
-        `Cookies:        ${status.cookies.totalCookies} stored (PSID=${status.cookies.hasPsid}, SAPISID=${status.cookies.hasSapisid}, PSIDTS=${status.cookies.hasPsidTs})`,
-      );
-      console.log(`Authenticated:  ${status.authenticated}`);
-      if (status.buildLabel) console.log(`Build label:    ${status.buildLabel}`);
-      if (status.schema) {
-        console.log(
-          `Schema:         ${status.schema.source} (${Object.keys(status.schema.rpcids).length} RPCs)`,
-        );
-      }
-      if (status.error) console.log(`Error:          ${status.error}`);
-    });
-  });
-
-program
-  .command("sync-schema")
-  .description("Force-sync RPC IDs and endpoints from live Gemini Web bundle")
-  .option("--json", "Output JSON")
-  .action(async (opts, cmd) => {
-    const client = new GeminiAssistantClient(getAccountIndex(cmd));
-    const schema = await client.syncSchema(true);
-    printOutput(schema, opts.json, () => {
-      console.log(`Synced build: ${schema.buildLabel} (${schema.source})`);
-      console.log(`ProcessSession: ${schema.processSessionPath}`);
-      for (const [k, v] of Object.entries(schema.rpcids)) {
-        console.log(`  ${k.padEnd(26)} -> ${v}`);
-      }
-    });
-  });
-
-// --- modes & capabilities ---
-program
-  .command("modes")
-  .description("List available Gemini modes/models for your account")
-  .option("--refresh", "Force refresh from server", false)
-  .option("--json", "Output JSON")
-  .action(async (opts, cmd) => {
-    const client = new GeminiAssistantClient(getAccountIndex(cmd));
-    const modes = await client.listModes(Boolean(opts.refresh));
-    printOutput({ modes }, opts.json, () => {
-      for (const m of modes) {
-        const lockTag =
-          m.unlocked === false ? ` [LOCKED: ${m.lockReason ?? "tier"}]` : "";
-        const lvlTag =
-          m.thinkingLevels && m.thinkingLevels.length > 0
-            ? ` | thinking: ${m.thinkingLevels.map((t) => `${t.title}(${t.id})`).join(", ")}`
-            : "";
-        console.log(
-          `- ${m.name}${lockTag} [${m.id}] (aliases: ${m.aliases.join(", ")}) — ${m.description ?? ""}${lvlTag}`,
-        );
-      }
-    });
-  });
-
-program
-  .command("capabilities")
-  .description("Inspect unlocked modes, thinking levels, tools, and quotas for your account")
-  .option("--refresh", "Force refresh from server", false)
-  .option("--json", "Output JSON")
-  .action(async (opts, cmd) => {
-    const client = new GeminiAssistantClient(getAccountIndex(cmd));
-    const caps = await client.capabilities(Boolean(opts.refresh));
-    printOutput(caps, opts.json, () => {
-      console.log(`Policy: ${caps.policyName ?? "unknown"} (parsed=${caps.policyParsed})`);
-      console.log("Modes:");
-      for (const m of caps.modes) {
-        const lockTag = m.unlocked === false ? `LOCKED (${m.lockReason ?? "tier"})` : m.unlocked === true ? "UNLOCKED" : "UNKNOWN";
-        console.log(`  - ${m.name} [${lockTag}]`);
-      }
-      if (caps.tools.length > 0) {
-        console.log("Tool Groups:");
-        for (const t of caps.tools) {
-          console.log(`  - ${t.title} (${t.featureName ?? t.featureModeId}): ${t.options.map((o) => o.title).join(", ") || "enabled"}`);
-        }
-      }
-    });
-  });
-
-// --- sessions ---
-const sessionsCmd = program
-  .command("sessions")
-  .description("List, inspect, search, rename, or delete Gemini sessions");
-
-sessionsCmd
-  .command("list")
-  .description("List remote and/or local sessions")
-  .option("--source <type>", "all | remote | local", "all")
-  .option("-l, --limit <n>", "Max items", "30")
-  .option("--cursor <cursor>", "Pagination cursor")
-  .option("--json", "Output JSON")
-  .action(async (opts, cmd) => {
-    const client = new GeminiAssistantClient(getAccountIndex(cmd));
-    const res = await client.listSessions({
-      source: opts.source,
-      limit: Number.parseInt(opts.limit, 10) || 30,
-      cursor: opts.cursor ?? null,
-    });
-    printOutput(res, opts.json, () => {
-      if (res.sessions.length === 0) {
-        console.log("No sessions found.");
-        return;
-      }
-      for (const s of res.sessions) {
-        const aliasTag = s.alias ? ` (@${s.alias})` : "";
-        console.log(
-          `${s.conversationId}${aliasTag} [${s.source}] — ${s.title}${s.updatedAt ? ` (${s.updatedAt})` : ""}`,
-        );
-      }
-      if (res.nextCursor) {
-        console.log(`Next cursor: ${res.nextCursor}`);
-      }
-    });
-  });
-
-sessionsCmd
-  .command("show <session>")
-  .description("Show turns of an existing conversation (ID or alias)")
-  .option("-l, --limit <n>", "Max turns", "20")
-  .option("--cursor <cursor>", "Pagination cursor")
-  .option("--json", "Output JSON")
-  .action(async (session, opts, cmd) => {
-    const client = new GeminiAssistantClient(getAccountIndex(cmd));
-    const res = await client.getSession(session, {
-      limit: Number.parseInt(opts.limit, 10) || 20,
-      cursor: opts.cursor ?? null,
-    });
-    printOutput(res, opts.json, () => {
-      console.log(`Session: ${res.conversationId}${res.alias ? ` (@${res.alias})` : ""}`);
-      for (const t of res.turns) {
-        console.log(`\n[User] (${t.modeId ?? "unknown"}):\n${t.prompt}`);
-        console.log(`[Gemini] (${t.responseId}):\n${t.responseText}`);
-      }
-    });
-  });
-
-sessionsCmd
-  .command("search <query>")
-  .description("Search remote Gemini conversations")
-  .option("--json", "Output JSON")
-  .action(async (query, opts, cmd) => {
-    const client = new GeminiAssistantClient(getAccountIndex(cmd));
-    const results = await client.searchSessions(query);
-    printOutput({ conversations: results }, opts.json, () => {
-      for (const c of results) {
-        console.log(`${c.conversationId} — ${c.title}`);
-      }
-    });
-  });
-
-sessionsCmd
-  .command("rename <session> <title>")
-  .description("Rename a session")
-  .option("--json", "Output JSON")
-  .action(async (session, title, opts, cmd) => {
-    const client = new GeminiAssistantClient(getAccountIndex(cmd));
-    const conversationId = await client.renameSession(session, title);
-    printOutput({ conversationId, title, renamed: true }, opts.json, () => {
-      console.log(`Renamed ${conversationId} to "${title}".`);
-    });
-  });
-
-sessionsCmd
-  .command("delete <session>")
-  .description("Delete a session")
-  .option("--json", "Output JSON")
-  .action(async (session, opts, cmd) => {
-    const client = new GeminiAssistantClient(getAccountIndex(cmd));
-    const conversationId = await client.deleteSession(session);
-    printOutput({ conversationId, deleted: true }, opts.json, () => {
-      console.log(`Deleted session ${conversationId}.`);
-    });
-  });
-
-// --- ask ---
-program
-  .command("ask <prompt>")
-  .description("Send a prompt (new session or continue an existing session)")
-  .option("-s, --session <idOrAlias>", "Continue existing conversationId or alias")
-  .option("-m, --mode <mode>", "Mode alias (auto, fast, thinking, pro) or ID")
-  .option("-t, --thinking <level>", "Thinking level (low/standard, medium, high/extended, deep_think)")
-  .option("--tool <tool>", "Tool/feature mode (search, canvas, image, deep_research, guided_learning, video, music)")
-  .option("-f, --file <paths...>", "Local file(s) to upload and attach")
-  .option("--alias <alias>", "Assign a friendly local alias to this session")
-  .option("--system <instruction>", "Optional system instruction prefix")
-  .option("--thoughts", "Include reasoning/thoughts when available", false)
-  .option("--json", "Output JSON")
-  .action(async (prompt, opts, cmd) => {
-    const client = new GeminiAssistantClient(getAccountIndex(cmd));
-    const res = await client.ask({
-      prompt,
-      session: opts.session,
-      mode: opts.mode,
-      thinkingLevel: opts.thinking,
-      tool: opts.tool,
-      files: opts.file,
-      alias: opts.alias,
-      systemInstruction: opts.system,
-      includeThoughts: Boolean(opts.thoughts),
-    });
-    printOutput(res, opts.json, () => {
-      console.log(
-        `[session=${res.conversationId}${res.alias ? ` @${res.alias}` : ""} mode=${res.mode.name ?? res.mode.id} turn=${res.turnCount}]`,
-      );
-      if (res.thoughts) {
-        console.log(`\n--- Thoughts ---\n${res.thoughts}`);
-      }
-      console.log(`\n${res.answer}`);
-      if (res.images && res.images.length > 0) {
-        console.log(`\n--- Images (${res.images.length}) ---`);
-        for (const img of res.images) {
-          console.log(`* ${img.url}`);
-        }
-      }
-      if (res.artifacts.length > 0) {
-        console.log(`\n--- Artifacts (${res.artifacts.length}) ---`);
-        for (const a of res.artifacts) {
-          console.log(`* ${a.title ?? a.filename ?? a.id} (${a.content.length} chars)`);
-        }
-      }
-    });
-  });
-
-// --- interactive chat ---
-program
-  .command("chat")
-  .description("Interactive multi-turn chat REPL supporting mode & session switching")
-  .option("-s, --session <idOrAlias>", "Start attached to an existing session")
-  .option("-m, --mode <mode>", "Initial mode (auto, fast, thinking, pro)")
-  .option("--alias <alias>", "Local alias for this chat")
-  .action(async (opts, cmd) => {
-    const client = new GeminiAssistantClient(getAccountIndex(cmd));
-    let currentSession: string | undefined = opts.session;
-    let currentMode: string | undefined = opts.mode;
-    let pendingAlias: string | undefined = opts.alias;
-
-    const rl = readline.createInterface({ input, output });
-    console.log(
-      "Gemini Assistant REPL. Commands: /new, /session <id>, /mode <name>, /modes, /list, /exit",
+  program
+    .name("gemini-assistant")
+    .description("CLI & MCP server integrating Gemini Web as an agent assistant")
+    .version("0.1.0")
+    .option(
+      "-a, --account <index>",
+      "Google multi-account index (default: 0, or GEMINI_ACCOUNT_INDEX)",
     );
-    try {
-      while (true) {
-        const line = (
-          await rl.question(
-            `\n[${currentSession ?? "new"} | ${currentMode ?? "auto"}]> `,
-          )
-        ).trim();
-        if (!line) continue;
-        if (line === "/exit" || line === "/quit") break;
-        if (line === "/new") {
-          currentSession = undefined;
-          console.log("Switched to a new session.");
-          continue;
-        }
-        if (line.startsWith("/session ")) {
-          currentSession = line.slice(9).trim();
-          console.log(`Attached to session: ${currentSession}`);
-          continue;
-        }
-        if (line.startsWith("/mode ")) {
-          currentMode = line.slice(6).trim();
-          console.log(`Switched mode to: ${currentMode}`);
-          continue;
-        }
-        if (line === "/modes") {
-          const modes = await client.listModes();
-          for (const m of modes) {
-            console.log(`  - ${m.name} (${m.aliases.join(", ")}) [${m.id}]`);
-          }
-          continue;
-        }
-        if (line === "/list") {
-          const { sessions } = await client.listSessions({ limit: 15 });
-          for (const s of sessions) {
-            console.log(`  - ${s.conversationId}${s.alias ? ` (@${s.alias})` : ""}: ${s.title}`);
-          }
-          continue;
-        }
 
-        const res = await client.ask({
-          prompt: line,
-          session: currentSession,
-          mode: currentMode,
-          alias: pendingAlias,
-        });
-        currentSession = res.conversationId;
-        pendingAlias = undefined;
-        console.log(`\n${res.answer}`);
+  // --- auth ---
+  const authCmd = program
+    .command("auth")
+    .description("Manage Google session auth");
+
+  authCmd
+    .command("login")
+    .description(
+      "Open Chrome/Edge cleanly to sign in to Gemini, then capture cookies",
+    )
+    .option("-b, --browser <type>", "auto | chrome | edge", "auto")
+    .option("--timeout <ms>", "Login timeout in ms", "300000")
+    .option("--json", "Output JSON")
+    .action(async (opts, cmd) => {
+      const client = new GeminiAssistantClient(getAccountIndex(cmd));
+      const summary = await client.login({
+        browser: opts.browser,
+        timeoutMs: Number.parseInt(opts.timeout, 10) || 300_000,
+        onStatus: (msg) => {
+          if (!opts.json) console.error(msg);
+        },
+      });
+      printOutput(summary, opts.json, () => {
+        console.log(`Authenticated! Stored ${summary.totalCookies} cookies.`);
+        if (summary.missingRecommended.length > 0) {
+          console.log(
+            `Warning: missing recommended cookies: ${summary.missingRecommended.join(", ")}`,
+          );
+        }
+      });
+    });
+
+  authCmd
+    .command("import")
+    .description("Import cookies from a JSON file, raw Cookie header, or stdin")
+    .option("-f, --file <path>", "Path to cookie JSON or text file")
+    .option("-c, --cookie <header>", "Inline Cookie header or JSON string")
+    .option("--json", "Output JSON")
+    .action(async (opts, cmd) => {
+      const client = new GeminiAssistantClient(getAccountIndex(cmd));
+      let raw = "";
+      if (opts.file) {
+        raw = fs.readFileSync(opts.file, "utf8");
+      } else if (opts.cookie) {
+        raw = opts.cookie;
+      } else {
+        const chunks: Buffer[] = [];
+        for await (const chunk of process.stdin) {
+          chunks.push(Buffer.from(chunk));
+        }
+        raw = Buffer.concat(chunks).toString("utf8");
       }
-    } finally {
-      rl.close();
-    }
-  });
+      const summary = client.importCookies(raw);
+      printOutput(summary, opts.json, () => {
+        console.log(
+          `Imported cookies. Total stored: ${summary.totalCookies}`,
+        );
+        console.log(
+          `PSID=${summary.hasPsid}, PSIDTS=${summary.hasPsidTs}, SAPISID=${summary.hasSapisid}`,
+        );
+      });
+    });
 
-// --- mcp ---
-program
-  .command("mcp")
-  .description("Run MCP server over stdio")
-  .action(async (_opts, cmd) => {
-    await startMcpStdioServer(getAccountIndex(cmd));
-  });
+  authCmd
+    .command("rotate")
+    .description("Rotate Google session cookies now")
+    .option("--json", "Output JSON")
+    .action(async (opts, cmd) => {
+      const client = new GeminiAssistantClient(getAccountIndex(cmd));
+      const res = await client.rotateCookies();
+      printOutput(res, opts.json, () => {
+        console.log(
+          `RotateCookies HTTP ${res.status} (rotated=${res.rotated}, updated=${res.updatedCookieNames.join(", ") || "none"})`,
+        );
+      });
+    });
 
-program.parseAsync(process.argv).catch((err) => {
-  console.error(err instanceof Error ? err.message : String(err));
-  process.exit(1);
-});
+  authCmd
+    .command("logout")
+    .description("Clear locally stored encrypted cookies")
+    .action((_opts, cmd) => {
+      const client = new GeminiAssistantClient(getAccountIndex(cmd));
+      client.logout();
+      console.log("Cleared stored cookies.");
+    });
+
+  // --- status & sync ---
+  program
+    .command("status")
+    .description(
+      "Show authentication, desktop profile, and synced schema status",
+    )
+    .option("--rotate", "Test RotateCookies endpoint", false)
+    .option("--json", "Output JSON")
+    .action(async (opts, cmd) => {
+      const client = new GeminiAssistantClient(getAccountIndex(cmd));
+      const status = await client.status({ testRotate: Boolean(opts.rotate) });
+      printOutput(status, opts.json, () => {
+        console.log(`Data dir:       ${status.dataDir}`);
+        console.log(
+          `Desktop app:    ${status.desktopProfile ? `v${status.desktopProfile.appVersion} (${status.desktopProfile.installDir})` : "not detected"}`,
+        );
+        console.log(
+          `Cookies:        ${status.cookies.totalCookies} stored (PSID=${status.cookies.hasPsid}, SAPISID=${status.cookies.hasSapisid}, PSIDTS=${status.cookies.hasPsidTs})`,
+        );
+        console.log(`Authenticated:  ${status.authenticated}`);
+        if (status.buildLabel) {
+          console.log(`Build label:    ${status.buildLabel}`);
+        }
+        if (status.schema) {
+          console.log(
+            `Schema:         ${status.schema.source} (${Object.keys(status.schema.rpcids).length} RPCs)`,
+          );
+        }
+        if (status.error) console.log(`Error:          ${status.error}`);
+      });
+    });
+
+  program
+    .command("sync-schema")
+    .description("Force-sync RPC IDs and endpoints from live Gemini Web bundle")
+    .option("--json", "Output JSON")
+    .action(async (opts, cmd) => {
+      const client = new GeminiAssistantClient(getAccountIndex(cmd));
+      const schema = await client.syncSchema(true);
+      printOutput(schema, opts.json, () => {
+        console.log(`Synced build: ${schema.buildLabel} (${schema.source})`);
+        console.log(`ProcessSession: ${schema.processSessionPath}`);
+        for (const [k, v] of Object.entries(schema.rpcids)) {
+          console.log(`  ${k.padEnd(26)} -> ${v}`);
+        }
+      });
+    });
+
+  // --- modes & capabilities ---
+  program
+    .command("modes")
+    .description("List available Gemini modes/models for your account")
+    .option("--refresh", "Force refresh from server", false)
+    .option("--json", "Output JSON")
+    .action(async (opts, cmd) => {
+      const client = new GeminiAssistantClient(getAccountIndex(cmd));
+      const modes = await client.listModes(Boolean(opts.refresh));
+      printOutput({ modes }, opts.json, () => {
+        for (const m of modes) {
+          const lockTag =
+            m.unlocked === false ? ` [LOCKED: ${m.lockReason ?? "tier"}]` : "";
+          const lvlTag =
+            m.thinkingLevels && m.thinkingLevels.length > 0
+              ? ` | thinking: ${m.thinkingLevels.map((t) => `${t.title}(${t.id})`).join(", ")}`
+              : "";
+          console.log(
+            `- ${m.name}${lockTag} [${m.id}] (aliases: ${m.aliases.join(", ")}) — ${m.description ?? ""}${lvlTag}`,
+          );
+        }
+      });
+    });
+
+  program
+    .command("capabilities")
+    .description(
+      "Inspect unlocked modes, thinking levels, tools, and quotas for your account",
+    )
+    .option("--refresh", "Force refresh from server", false)
+    .option("--json", "Output JSON")
+    .action(async (opts, cmd) => {
+      const client = new GeminiAssistantClient(getAccountIndex(cmd));
+      const caps = await client.capabilities(Boolean(opts.refresh));
+      printOutput(caps, opts.json, () => {
+        console.log(
+          `Policy: ${caps.policyName ?? "unknown"} (parsed=${caps.policyParsed})`,
+        );
+        console.log("Modes:");
+        for (const m of caps.modes) {
+          const lockTag =
+            m.unlocked === false
+              ? `LOCKED (${m.lockReason ?? "tier"})`
+              : m.unlocked === true
+                ? "UNLOCKED"
+                : "UNKNOWN";
+          console.log(`  - ${m.name} [${lockTag}]`);
+        }
+        if (caps.tools.length > 0) {
+          console.log("Tool Groups:");
+          for (const t of caps.tools) {
+            console.log(
+              `  - ${t.title} (${t.featureName ?? t.featureModeId}): ${t.options.map((o) => o.title).join(", ") || "enabled"}`,
+            );
+          }
+        }
+      });
+    });
+
+  // --- sessions ---
+  const sessionsCmd = program
+    .command("sessions")
+    .description("List, inspect, search, rename, or delete Gemini sessions");
+
+  sessionsCmd
+    .command("list")
+    .description("List remote and/or local sessions")
+    .option("--source <type>", "all | remote | local", "all")
+    .option("-l, --limit <n>", "Max items", "30")
+    .option("--cursor <cursor>", "Pagination cursor")
+    .option("--json", "Output JSON")
+    .action(async (opts, cmd) => {
+      const client = new GeminiAssistantClient(getAccountIndex(cmd));
+      const res = await client.listSessions({
+        source: opts.source,
+        limit: Number.parseInt(opts.limit, 10) || 30,
+        cursor: opts.cursor ?? null,
+      });
+      printOutput(res, opts.json, () => {
+        if (res.sessions.length === 0) {
+          console.log("No sessions found.");
+          return;
+        }
+        for (const s of res.sessions) {
+          const aliasTag = s.alias ? ` (@${s.alias})` : "";
+          console.log(
+            `${s.conversationId}${aliasTag} [${s.source}] — ${s.title}${s.updatedAt ? ` (${s.updatedAt})` : ""}`,
+          );
+        }
+        if (res.nextCursor) {
+          console.log(`Next cursor: ${res.nextCursor}`);
+        }
+      });
+    });
+
+  sessionsCmd
+    .command("show <session>")
+    .description("Show turns of an existing conversation (ID or alias)")
+    .option("-l, --limit <n>", "Max turns", "20")
+    .option("--cursor <cursor>", "Pagination cursor")
+    .option("--json", "Output JSON")
+    .action(async (session, opts, cmd) => {
+      const client = new GeminiAssistantClient(getAccountIndex(cmd));
+      const res = await client.getSession(session, {
+        limit: Number.parseInt(opts.limit, 10) || 20,
+        cursor: opts.cursor ?? null,
+      });
+      printOutput(res, opts.json, () => {
+        console.log(
+          `Session: ${res.conversationId}${res.alias ? ` (@${res.alias})` : ""}`,
+        );
+        for (const t of res.turns) {
+          console.log(`\n[User] (${t.modeId ?? "unknown"}):\n${t.prompt}`);
+          console.log(`[Gemini] (${t.responseId}):\n${t.responseText}`);
+        }
+      });
+    });
+
+  sessionsCmd
+    .command("search <query>")
+    .description("Search remote Gemini conversations")
+    .option("--json", "Output JSON")
+    .action(async (query, opts, cmd) => {
+      const client = new GeminiAssistantClient(getAccountIndex(cmd));
+      const results = await client.searchSessions(query);
+      printOutput({ conversations: results }, opts.json, () => {
+        for (const c of results) {
+          console.log(`${c.conversationId} — ${c.title}`);
+        }
+      });
+    });
+
+  sessionsCmd
+    .command("rename <session> <title>")
+    .description("Rename a session")
+    .option("--json", "Output JSON")
+    .action(async (session, title, opts, cmd) => {
+      const client = new GeminiAssistantClient(getAccountIndex(cmd));
+      const conversationId = await client.renameSession(session, title);
+      printOutput({ conversationId, title, renamed: true }, opts.json, () => {
+        console.log(`Renamed ${conversationId} to "${title}".`);
+      });
+    });
+
+  sessionsCmd
+    .command("delete <session>")
+    .description("Delete a session")
+    .option("--json", "Output JSON")
+    .action(async (session, opts, cmd) => {
+      const client = new GeminiAssistantClient(getAccountIndex(cmd));
+      const conversationId = await client.deleteSession(session);
+      printOutput({ conversationId, deleted: true }, opts.json, () => {
+        console.log(`Deleted session ${conversationId}.`);
+      });
+    });
+
+  // --- ask ---
+  program
+    .command("ask <prompt>")
+    .description("Send a prompt (new session or continue an existing session)")
+    .option("-s, --session <idOrAlias>", "Continue existing conversationId or alias")
+    .option("-m, --mode <mode>", "Mode alias (auto, fast, thinking, pro) or ID")
+    .option(
+      "-t, --thinking <level>",
+      "Thinking level (low/standard, medium, high/extended, deep_think)",
+    )
+    .option(
+      "--tool <tool>",
+      "Tool/feature mode (search, canvas, image, deep_research, guided_learning, video, music)",
+    )
+    .option("-f, --file <paths...>", "Local file(s) to upload and attach")
+    .option("--alias <alias>", "Assign a friendly local alias to this session")
+    .option("--system <instruction>", "Optional system instruction prefix")
+    .option("--thoughts", "Include reasoning/thoughts when available", false)
+    .option("--json", "Output JSON")
+    .action(async (prompt, opts, cmd) => {
+      const client = new GeminiAssistantClient(getAccountIndex(cmd));
+      const res = await client.ask({
+        prompt,
+        session: opts.session,
+        mode: opts.mode,
+        thinkingLevel: opts.thinking,
+        tool: opts.tool,
+        files: opts.file,
+        alias: opts.alias,
+        systemInstruction: opts.system,
+        includeThoughts: Boolean(opts.thoughts),
+      });
+      printOutput(res, opts.json, () => {
+        console.log(
+          `[session=${res.conversationId}${res.alias ? ` @${res.alias}` : ""} mode=${res.mode.name ?? res.mode.id} turn=${res.turnCount}]`,
+        );
+        if (res.thoughts) {
+          console.log(`\n--- Thoughts ---\n${res.thoughts}`);
+        }
+        console.log(`\n${res.answer}`);
+        if (res.images && res.images.length > 0) {
+          console.log(`\n--- Images (${res.images.length}) ---`);
+          for (const img of res.images) {
+            console.log(`* ${img.url}`);
+          }
+        }
+        if (res.artifacts.length > 0) {
+          console.log(`\n--- Artifacts (${res.artifacts.length}) ---`);
+          for (const a of res.artifacts) {
+            console.log(
+              `* ${a.title ?? a.filename ?? a.id} (${a.content.length} chars)`,
+            );
+          }
+        }
+      });
+    });
+
+  // --- interactive chat ---
+  program
+    .command("chat")
+    .description(
+      "Interactive multi-turn chat REPL supporting mode & session switching",
+    )
+    .option("-s, --session <idOrAlias>", "Start attached to an existing session")
+    .option("-m, --mode <mode>", "Initial mode (auto, fast, thinking, pro)")
+    .option("--alias <alias>", "Local alias for this chat")
+    .action(async (opts, cmd) => {
+      const client = new GeminiAssistantClient(getAccountIndex(cmd));
+      let currentSession: string | undefined = opts.session;
+      let currentMode: string | undefined = opts.mode;
+      let pendingAlias: string | undefined = opts.alias;
+
+      const rl = readline.createInterface({ input, output });
+      console.log(
+        "Gemini Assistant REPL. Commands: /new, /session <id>, /mode <name>, /modes, /list, /exit",
+      );
+      try {
+        while (true) {
+          const line = (
+            await rl.question(
+              `\n[${currentSession ?? "new"} | ${currentMode ?? "auto"}]> `,
+            )
+          ).trim();
+          if (!line) continue;
+          if (line === "/exit" || line === "/quit") break;
+          if (line === "/new") {
+            currentSession = undefined;
+            console.log("Switched to a new session.");
+            continue;
+          }
+          if (line.startsWith("/session ")) {
+            currentSession = line.slice(9).trim();
+            console.log(`Attached to session: ${currentSession}`);
+            continue;
+          }
+          if (line.startsWith("/mode ")) {
+            currentMode = line.slice(6).trim();
+            console.log(`Switched mode to: ${currentMode}`);
+            continue;
+          }
+          if (line === "/modes") {
+            const modes = await client.listModes();
+            for (const m of modes) {
+              console.log(`  - ${m.name} (${m.aliases.join(", ")}) [${m.id}]`);
+            }
+            continue;
+          }
+          if (line === "/list") {
+            const { sessions } = await client.listSessions({ limit: 15 });
+            for (const s of sessions) {
+              console.log(
+                `  - ${s.conversationId}${s.alias ? ` (@${s.alias})` : ""}: ${s.title}`,
+              );
+            }
+            continue;
+          }
+
+          const res = await client.ask({
+            prompt: line,
+            session: currentSession,
+            mode: currentMode,
+            alias: pendingAlias,
+          });
+          currentSession = res.conversationId;
+          pendingAlias = undefined;
+          console.log(`\n${res.answer}`);
+        }
+      } finally {
+        rl.close();
+      }
+    });
+
+  // --- mcp ---
+  program
+    .command("mcp")
+    .description("Run MCP server over stdio")
+    .action(async (_opts, cmd) => {
+      await startMcpStdioServer(getAccountIndex(cmd));
+    });
+
+  return program;
+}
+
+export async function runCli(argv: string[] = process.argv): Promise<void> {
+  const program = createCliProgram();
+  await program.parseAsync(argv);
+}
