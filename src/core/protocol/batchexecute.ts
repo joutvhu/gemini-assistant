@@ -164,6 +164,19 @@ function inferAliases(
 ): string[] {
   const aliases = new Set<string>();
 
+  const normalizedName = name
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[đĐ]/g, "d")
+    .toLowerCase();
+
+  // Prioritize explicit "auto" name matches before MODE_CATEGORY_FLASH_LITE so
+  // Auto/Tự động keeps "auto" as its primary alias.
+  if (/\bauto\b|\btu dong\b/.test(normalizedName)) {
+    aliases.add("auto");
+    aliases.add("default");
+  }
+
   // 1. Primary: derive semantic aliases from server-provided modeCategory enum
   switch (modeCategoryName) {
     case "MODE_CATEGORY_AUTO":
@@ -198,16 +211,6 @@ function inferAliases(
 
   // 2. Match whole words on `name` ONLY (never `description`, so words like
   // "problem" or "automatically" in descriptions never cause false matches).
-  const normalizedName = name
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[đĐ]/g, "d")
-    .toLowerCase();
-
-  if (/\bauto\b|\btu dong\b/.test(normalizedName)) {
-    aliases.add("auto");
-    aliases.add("default");
-  }
   if (/\b(fast|flash|hydrogen)\b|\bnhanh\b/.test(normalizedName)) {
     aliases.add("fast");
     aliases.add("flash");
@@ -216,8 +219,11 @@ function inferAliases(
     aliases.add("thinking");
     aliases.add("think");
   }
-  if (/\b(pro|carbon)\b/.test(normalizedName)) {
+  if (/\bpro\b/.test(normalizedName)) {
     aliases.add("pro");
+  }
+  if (/\b(ultra|carbon)\b/.test(normalizedName)) {
+    aliases.add("ultra");
   }
 
   const slug = normalizedName
@@ -306,11 +312,15 @@ export async function callBatchExecute<T = unknown>(
   });
 
   if (res.status === 401 || res.status === 403) {
+    await res.body?.cancel().catch(() => {});
+    res.dispose();
     throw new AuthRequiredError(
       `BatchExecute "${rpcid}" rejected with HTTP ${res.status}. Re-authenticate with \`gemini-assistant auth login\`.`,
     );
   }
   if (!res.ok) {
+    await res.body?.cancel().catch(() => {});
+    res.dispose();
     throw new Error(`BatchExecute "${rpcid}" failed with HTTP ${res.status}`);
   }
 

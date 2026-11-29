@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import {
@@ -19,6 +20,8 @@ test("src/index.ts exports library, CLI, and MCP entrypoints without side effect
   assert.ok(commandNames.includes("status"));
   assert.ok(commandNames.includes("ask"));
   assert.ok(commandNames.includes("image"));
+  assert.ok(commandNames.includes("music"));
+  assert.ok(commandNames.includes("video"));
   assert.ok(commandNames.includes("watermark"));
   assert.ok(commandNames.includes("chat"));
   assert.ok(commandNames.includes("mcp"));
@@ -53,7 +56,10 @@ test("getAccountIndex prefers --account over GEMINI_ACCOUNT_INDEX", () => {
   }
 });
 
-test("dist/index.js runs as unified CLI entrypoint", () => {
+test("dist/index.js runs as unified CLI entrypoint and reports package version", () => {
+  const pkg = JSON.parse(fs.readFileSync(path.resolve("package.json"), "utf8")) as {
+    version: string;
+  };
   const entryPath = path.resolve("dist/index.js");
   const res = spawnSync(process.execPath, [entryPath, "--help"], {
     encoding: "utf8",
@@ -61,6 +67,12 @@ test("dist/index.js runs as unified CLI entrypoint", () => {
   assert.equal(res.status, 0);
   assert.match(res.stdout, /Usage: gemini-assistant/);
   assert.match(res.stdout, /\bmcp\b/);
+
+  const verRes = spawnSync(process.execPath, [entryPath, "--version"], {
+    encoding: "utf8",
+  });
+  assert.equal(verRes.status, 0);
+  assert.equal(verRes.stdout.trim(), pkg.version);
 });
 
 test("MCP stdio server lists all 7 tools and exits cleanly on stdin close", async () => {
@@ -107,10 +119,24 @@ test("MCP stdio server lists all 7 tools and exits cleanly on stdin close", asyn
   });
 
   assert.equal(code, 0);
+  const pkg = JSON.parse(fs.readFileSync(path.resolve("package.json"), "utf8")) as {
+    version: string;
+  };
   const lines = stdout
     .trim()
     .split(/\r?\n/)
-    .map((l) => JSON.parse(l) as { id?: number; result?: { tools?: Array<{ name: string }> } });
+    .map(
+      (l) =>
+        JSON.parse(l) as {
+          id?: number;
+          result?: {
+            serverInfo?: { name?: string; version?: string };
+            tools?: Array<{ name: string }>;
+          };
+        },
+    );
+  const initResp = lines.find((l) => l.id === 1);
+  assert.equal(initResp?.result?.serverInfo?.version, pkg.version);
   const listResp = lines.find((l) => l.id === 2);
   const toolNames = listResp?.result?.tools?.map((t) => t.name) ?? [];
   assert.equal(toolNames.length, 7);

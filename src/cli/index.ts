@@ -3,6 +3,7 @@ import fs from "node:fs";
 import readline from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
 import { GeminiAssistantClient } from "../core/client.js";
+import { getPackageVersion } from "../core/config/paths.js";
 import { startMcpStdioServer } from "../mcp/server.js";
 
 function printOutput(data: unknown, asJson?: boolean, humanFn?: () => void): void {
@@ -43,7 +44,7 @@ export function createCliProgram(): Command {
   program
     .name("gemini-assistant")
     .description("CLI & MCP server integrating Gemini Web as an agent assistant")
-    .version("0.1.0")
+    .version(getPackageVersion())
     .option(
       "-a, --account <index>",
       "Google multi-account index (default: 0, or GEMINI_ACCOUNT_INDEX)",

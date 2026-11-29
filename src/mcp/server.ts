@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { GeminiAssistantClient } from "../core/client.js";
+import { getPackageVersion } from "../core/config/paths.js";
 import {
   formatMcpAskResponse,
   formatMcpCapabilities,
@@ -37,7 +38,7 @@ export function createGeminiMcpServer(accountIndex = 0): McpServer {
 
   const server = new McpServer({
     name: "gemini-assistant",
-    version: "0.1.0",
+    version: getPackageVersion(),
   });
 
   server.registerTool(
@@ -179,9 +180,10 @@ export function createGeminiMcpServer(accountIndex = 0): McpServer {
             limit,
             cursor: cursor ?? null,
           });
-          return toJsonResult(
-            formatMcpSessionHistory(res, client.getCachedModes()),
-          );
+          const modes =
+            client.getCachedModes() ??
+            (await client.listModes().catch(() => null));
+          return toJsonResult(formatMcpSessionHistory(res, modes));
         }
         if (query) {
           const conversations = await client.searchSessions(query);
@@ -192,9 +194,12 @@ export function createGeminiMcpServer(accountIndex = 0): McpServer {
           limit,
           cursor: cursor ?? null,
         });
-        return toJsonResult(
-          formatMcpSessionsList(res, client.getCachedModes()),
-        );
+        const modes =
+          client.getCachedModes() ??
+          (source !== "local"
+            ? await client.listModes().catch(() => null)
+            : null);
+        return toJsonResult(formatMcpSessionsList(res, modes));
       } catch (err) {
         return toToolError(err);
       }

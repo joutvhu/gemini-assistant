@@ -101,6 +101,8 @@ export async function fetchWizBootstrap(
   });
 
   if (!res.ok) {
+    await res.body?.cancel().catch(() => {});
+    res.dispose();
     throw new Error(`Failed to load Gemini app page: HTTP ${res.status}`);
   }
 

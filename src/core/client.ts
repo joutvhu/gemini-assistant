@@ -19,6 +19,7 @@ import {
   getDataDir,
   getImagesDir,
   getMusicDir,
+  getSessionsStorePath,
   getVideosDir,
   readInstalledDesktopProfile,
 } from "./config/paths.js";
@@ -220,7 +221,10 @@ export class GeminiAssistantClient {
     this.cookieStore = new CookieStore();
     this.http = new BrowserHttpClient(this.cookieStore);
     this.schemaRegistry = new SchemaRegistry();
-    this.localSessions = new LocalSessionStore();
+    this.localSessions = new LocalSessionStore(
+      getSessionsStorePath(accountIndex),
+      accountIndex > 0 ? `sessions-store-u${accountIndex}` : "sessions-store",
+    );
   }
 
   private invalidateCaches(): void {
@@ -626,7 +630,8 @@ export class GeminiAssistantClient {
       });
     }
 
-    if (source === "all" && !options.cursor) {
+    const maxItems = Math.min(Math.max(options.limit ?? 30, 1), 100);
+    if (source === "all" && !options.cursor && merged.length < maxItems) {
       for (const local of localList) {
         if (seen.has(local.conversationId)) continue;
         merged.push({
@@ -638,10 +643,11 @@ export class GeminiAssistantClient {
           turnCount: local.turnCount,
           source: "local",
         });
+        if (merged.length >= maxItems) break;
       }
     }
 
-    return { sessions: merged, nextCursor: remote.nextCursor };
+    return { sessions: merged.slice(0, maxItems), nextCursor: remote.nextCursor };
   }
 
   async getSession(
@@ -948,7 +954,7 @@ export class GeminiAssistantClient {
         const dl = await downloadGeminiImage(this.http, downloadUrl, destPath, {
           fullResolution: true,
           removeWatermark: shouldRemoveWm,
-          upscaled2x,
+          upscaled2x: upscaled2x ? true : undefined,
         });
 
         savedImages.push({

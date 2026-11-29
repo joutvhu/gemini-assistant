@@ -21,7 +21,10 @@ interface SessionsFile {
 }
 
 export class LocalSessionStore {
-  constructor(private readonly filePath = getSessionsStorePath()) {}
+  constructor(
+    private readonly filePath = getSessionsStorePath(),
+    private readonly lockName = "sessions-store",
+  ) {}
 
   private readRaw(): SessionsFile {
     if (!fs.existsSync(this.filePath)) {
@@ -81,7 +84,7 @@ export class LocalSessionStore {
     title?: string;
     alias?: string;
   }): Promise<LocalSessionRecord> {
-    return withFileLock("sessions-store", async () => {
+    return withFileLock(this.lockName, async () => {
       const data = this.readRaw();
       const now = new Date().toISOString();
       const existing = data.sessions[input.conversationId];
@@ -119,7 +122,7 @@ export class LocalSessionStore {
     conversationId: string,
     patch: { title?: string; alias?: string },
   ): Promise<LocalSessionRecord | null> {
-    return withFileLock("sessions-store", async () => {
+    return withFileLock(this.lockName, async () => {
       const data = this.readRaw();
       const existing = data.sessions[conversationId];
       if (!existing) return null;
@@ -132,7 +135,7 @@ export class LocalSessionStore {
   }
 
   async remove(conversationId: string): Promise<boolean> {
-    return withFileLock("sessions-store", async () => {
+    return withFileLock(this.lockName, async () => {
       const data = this.readRaw();
       if (!data.sessions[conversationId]) return false;
       delete data.sessions[conversationId];

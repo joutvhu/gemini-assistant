@@ -78,6 +78,10 @@ gemini-assistant chat
 # Generate an image (2x upscale via c8o8Fe, full-res download, auto watermark cleanup)
 gemini-assistant image "A tiny paper origami crane on a blue desk" --json
 
+# Generate music or video and download locally
+gemini-assistant music "Calm lo-fi piano beat with soft rain" --json
+gemini-assistant video "Slow motion ocean waves at golden sunset" --json
+
 # Detect or clean a Gemini sparkle watermark on a local PNG
 gemini-assistant watermark ./image.png --detect-only --json
 ```

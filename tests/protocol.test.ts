@@ -20,7 +20,9 @@ import {
   fieldAsString,
   fieldAsSubMessage,
   findField,
+  GeminiAssistantClient,
   GeminiRpcError,
+  getSessionsStorePath,
   LocalSessionStore,
   parseBatchExecuteResponse,
   parseCookieImport,
@@ -804,4 +806,93 @@ test("prepareGeminiMediaDownloadUrl preserves =m140 and leaves contribution down
   const direct =
     "https://contribution.usercontent.google.com/download?c=CgxiYXJk&filename=video.mp4&opi=103135050";
   assert.equal(prepareGeminiMediaDownloadUrl(direct), direct);
+});
+
+test("parseUserStatusResponse assigns auto first on Tự động and keeps Carbon free of pro alias", () => {
+  const data = new Array(25).fill(null);
+  data[15] = [
+    ["auto_id", "Tự động", "Auto", [1], null, null, null, false, "", null, null, "Auto", null, null, null, false, "", 6],
+    ["neon_id", "Neon", "Neon", [1], null, null, null, false, "", null, null, "Pro", null, null, null, false, "", 3],
+    ["carbon_id", "Carbon", "Carbon", [1], null, null, null, false, "", null, null, "Ultra", null, null, null, false, "", 8],
+  ];
+  const parsed = parseUserStatusResponse(data);
+  assert.equal(parsed.modes[0].aliases[0], "auto");
+  assert.ok(parsed.modes[0].aliases.includes("flash-lite"));
+  assert.ok(parsed.modes[1].aliases.includes("pro"));
+  assert.ok(parsed.modes[2].aliases.includes("ultra"));
+  assert.ok(parsed.modes[2].aliases.includes("carbon"));
+  assert.equal(parsed.modes[2].aliases.includes("pro"), false);
+});
+
+test("getSessionsStorePath isolates secondary accounts and listSessions enforces limit on merged results", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gem-list-limit-"));
+  const origHome = process.env.GEMINI_ASSISTANT_HOME;
+  process.env.GEMINI_ASSISTANT_HOME = tmpDir;
+  try {
+    assert.equal(path.basename(getSessionsStorePath(0)), "sessions.json");
+    assert.equal(path.basename(getSessionsStorePath(2)), "sessions.u2.json");
+
+    const client = new GeminiAssistantClient(0);
+    client.cookieStore.replaceAll(
+      parseCookieImport("Cookie: __Secure-1PSID=psid_val; SAPISID=sapi_val"),
+    );
+    await client.localSessions.recordTurn({ conversationId: "c_local_1", title: "Local 1" });
+    await client.localSessions.recordTurn({ conversationId: "c_local_2", title: "Local 2" });
+
+    (client.http as unknown as { request: (url: string) => Promise<unknown> }).request = async (
+      url: string,
+    ) => {
+      if (url.includes("/app")) {
+        const html = `<script>window.WIZ_global_data = {"SNlM0e":"tok","cfb2h":"boq_test","TuX5cc":"vi"};</script>`;
+        return {
+          status: 200,
+          ok: true,
+          headers: new Headers(),
+          body: null,
+          text: async () => html,
+          bytes: async () => Buffer.from(html),
+          dispose: () => {},
+        };
+      }
+      if (url.includes("m=vLefie")) {
+        return {
+          status: 200,
+          ok: true,
+          headers: new Headers(),
+          body: null,
+          text: async () => "",
+          bytes: async () => new Uint8Array(),
+          dispose: () => {},
+        };
+      }
+      const remotePayload = [
+        null,
+        "next_cur",
+        [
+          ["c_remote_1", "Remote 1", null, null, null, [1700000300, 0]],
+          ["c_remote_2", "Remote 2", null, null, null, [1700000200, 0]],
+          ["c_remote_3", "Remote 3", null, null, null, [1700000100, 0]],
+        ],
+      ];
+      const frame = JSON.stringify([["wrb.fr", "MaZiqc", JSON.stringify(remotePayload)]]);
+      const body = `)]}'\n\n${frame.length}\n${frame}`;
+      return {
+        status: 200,
+        ok: true,
+        headers: new Headers(),
+        body: null,
+        text: async () => body,
+        bytes: async () => Buffer.from(body),
+        dispose: () => {},
+      };
+    };
+
+    const res = await client.listSessions({ source: "all", limit: 3 });
+    assert.equal(res.sessions.length, 3);
+    assert.equal(res.nextCursor, "next_cur");
+  } finally {
+    if (origHome === undefined) delete process.env.GEMINI_ASSISTANT_HOME;
+    else process.env.GEMINI_ASSISTANT_HOME = origHome;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

@@ -1,6 +1,36 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+let cachedPkgVersion: string | null = null;
+
+export function getPackageVersion(): string {
+  if (cachedPkgVersion) return cachedPkgVersion;
+  let dir = path.dirname(fileURLToPath(import.meta.url));
+  for (let i = 0; i < 6; i += 1) {
+    const candidate = path.join(dir, "package.json");
+    if (fs.existsSync(candidate)) {
+      try {
+        const pkg = JSON.parse(fs.readFileSync(candidate, "utf8")) as {
+          name?: string;
+          version?: string;
+        };
+        if (pkg.name === "gemini-assistant" && pkg.version) {
+          cachedPkgVersion = pkg.version;
+          return cachedPkgVersion;
+        }
+      } catch {
+        // ignore malformed package.json and walk up
+      }
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  cachedPkgVersion = "0.0.0";
+  return cachedPkgVersion;
+}
 
 export interface DesktopProfileInfo {
   installDir: string;
@@ -42,7 +72,10 @@ export function getSchemaCachePath(): string {
   return path.join(getDataDir(), "schema-cache.json");
 }
 
-export function getSessionsStorePath(): string {
+export function getSessionsStorePath(accountIndex = 0): string {
+  if (accountIndex > 0) {
+    return path.join(getDataDir(), `sessions.u${accountIndex}.json`);
+  }
   return path.join(getDataDir(), "sessions.json");
 }
 
