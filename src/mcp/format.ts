@@ -351,6 +351,13 @@ export function formatMcpSessionHistory(
   };
 }
 
+const MAX_SEARCH_SNIPPET_CHARS = 300;
+
+function truncateSearchSnippet(snippet: string): string {
+  if (snippet.length <= MAX_SEARCH_SNIPPET_CHARS) return snippet;
+  return `${snippet.slice(0, MAX_SEARCH_SNIPPET_CHARS - 3).trimEnd()}...`;
+}
+
 export function formatMcpSearchSessions(
   conversations: RemoteConversation[],
 ): Record<string, unknown> {
@@ -359,7 +366,7 @@ export function formatMcpSearchSessions(
       conversationId: c.conversationId,
       title: c.title,
       ...(c.updatedAt ? { updatedAt: c.updatedAt } : {}),
-      ...(c.snippet ? { snippet: c.snippet } : {}),
+      ...(c.snippet ? { snippet: truncateSearchSnippet(c.snippet) } : {}),
     })),
   };
 }

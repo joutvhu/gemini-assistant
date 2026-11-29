@@ -745,10 +745,18 @@ export class GeminiAssistantClient {
     };
   }
 
-  async searchSessions(query: string): Promise<RemoteConversation[]> {
-    return this.withAutoRecovery((wiz) =>
+  async searchSessions(
+    query: string,
+    options: { limit?: number } = {},
+  ): Promise<RemoteConversation[]> {
+    const results = await this.withAutoRecovery((wiz) =>
       searchRemoteConversations(this.http, wiz, this.schemaRegistry, query),
     );
+    if (options.limit !== undefined) {
+      const limit = Math.min(Math.max(options.limit, 1), 100);
+      return results.slice(0, limit);
+    }
+    return results;
   }
 
   async renameSession(idOrAlias: string, title: string): Promise<string> {
@@ -861,6 +869,20 @@ export class GeminiAssistantClient {
         );
       }
       const supported = resolvedMode.detail?.thinkingLevels;
+      if (supported && supported.length === 0) {
+        const modesWithThinking = (await this.listModes())
+          .filter(
+            (m) =>
+              m.unlocked !== false &&
+              m.thinkingLevels &&
+              m.thinkingLevels.length > 0,
+          )
+          .map((m) => `${m.name} (${m.aliases[0] ?? m.id})`)
+          .join(", ");
+        throw new Error(
+          `Mode "${resolvedMode.name ?? resolvedMode.id}" does not support thinkingLevel.${modesWithThinking ? ` Modes with thinkingLevel support: ${modesWithThinking}.` : ""}`,
+        );
+      }
       if (supported && supported.length > 0 && !supported.some((t) => t.id === id)) {
         const list = supported.map((t) => `${t.title} (${t.id})`).join(", ");
         throw new Error(

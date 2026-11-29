@@ -195,7 +195,9 @@ export function createGeminiMcpServer(accountIndex = 0): McpServer {
           return toJsonResult(formatMcpSessionHistory(res, modes));
         }
         if (query) {
-          const conversations = await client.searchSessions(query);
+          const conversations = await client.searchSessions(query, {
+            limit: limit ?? 30,
+          });
           return toJsonResult(formatMcpSearchSessions(conversations));
         }
         const res = await client.listSessions({

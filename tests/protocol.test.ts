@@ -1128,3 +1128,131 @@ test("getPreferredDefaultModeAliasesForTool and ask AbortSignal behave as expect
   }
 });
 
+test("searchSessions enforces limit, ask rejects thinkingLevel on Auto, and getSession handles RPC 1176 without schema drift retry", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gem-fixes-test-"));
+  const origHome = process.env.GEMINI_ASSISTANT_HOME;
+  process.env.GEMINI_ASSISTANT_HOME = tmpDir;
+  try {
+    const client = new GeminiAssistantClient(0);
+    client.cookieStore.replaceAll(
+      parseCookieImport("Cookie: __Secure-1PSID=psid_val; SAPISID=sapi_val"),
+    );
+
+    let bundleSyncCalls = 0;
+    (client.http as unknown as { request: (url: string, opts?: { body?: string }) => Promise<unknown> }).request = async (
+      url: string,
+      opts?: { body?: string },
+    ) => {
+      if (url.includes("/app")) {
+        const html = `<script>window.WIZ_global_data = {"SNlM0e":"tok","cfb2h":"boq_test","TuX5cc":"en"};</script>`;
+        return {
+          status: 200,
+          ok: true,
+          headers: new Headers(),
+          body: null,
+          text: async () => html,
+          bytes: async () => Buffer.from(html),
+          dispose: () => {},
+        };
+      }
+      if (url.includes("m=vLefie")) {
+        bundleSyncCalls += 1;
+        return {
+          status: 200,
+          ok: true,
+          headers: new Headers(),
+          body: null,
+          text: async () => "",
+          bytes: async () => new Uint8Array(),
+          dispose: () => {},
+        };
+      }
+      if (url.includes("rpcids=otAQ7b")) {
+        const data = new Array(25).fill(null);
+        data[15] = [
+          ["8c46e95b1a07cecc", "Auto", "Auto", [1], null, null, null, false, "", null, null, "Auto", null, null, null, false, "", 6],
+          ["56fdd199312815e2", "4 Hydrogen", "Fast", [1], null, null, null, false, "", null, null, "Fast", null, null, null, false, "", 1],
+        ];
+        data[24] = [
+          "policy",
+          [
+            [["", 6, false, null, "Auto"], [], 1],
+            [["", 1, false, null, "4 Hydrogen"], [[1, "Low"], [2, "High"]], 1],
+          ],
+        ];
+        const frame = JSON.stringify([["wrb.fr", "otAQ7b", JSON.stringify(data)]]);
+        const body = `)]}'\n\n${frame.length}\n${frame}`;
+        return {
+          status: 200,
+          ok: true,
+          headers: new Headers(),
+          body: null,
+          text: async () => body,
+          bytes: async () => Buffer.from(body),
+          dispose: () => {},
+        };
+      }
+      if (url.includes("rpcids=hNvQHb")) {
+        const frame = JSON.stringify([
+          ["wrb.fr", "hNvQHb", null, null, null, [3, null, [["type.googleapis.com/assistant.boq.bard.application.BardErrorInfo", [1176]]]], "generic"],
+        ]);
+        const body = `)]}'\n\n${frame.length}\n${frame}`;
+        return {
+          status: 200,
+          ok: true,
+          headers: new Headers(),
+          body: null,
+          text: async () => body,
+          bytes: async () => Buffer.from(body),
+          dispose: () => {},
+        };
+      }
+      if (url.includes("rpcids=qNCTkf") || opts?.body?.includes("qNCTkf")) {
+        const searchPayload = [
+          [
+            [["c_1", "One"], null, [[1, "hit 1", [1700000001, 0]]]],
+            [["c_2", "Two"], null, [[1, "hit 2", [1700000002, 0]]]],
+            [["c_3", "Three"], null, [[1, "hit 3", [1700000003, 0]]]],
+          ],
+        ];
+        const frame = JSON.stringify([["wrb.fr", "qNCTkf", JSON.stringify(searchPayload)]]);
+        const body = `)]}'\n\n${frame.length}\n${frame}`;
+        return {
+          status: 200,
+          ok: true,
+          headers: new Headers(),
+          body: null,
+          text: async () => body,
+          bytes: async () => Buffer.from(body),
+          dispose: () => {},
+        };
+      }
+      throw new Error(`Unexpected URL in test: ${url}`);
+    };
+
+    const searchLimited = await client.searchSessions("hit", { limit: 2 });
+    assert.equal(searchLimited.length, 2);
+    assert.equal(searchLimited[0].conversationId, "c_1");
+    assert.equal(searchLimited[1].conversationId, "c_2");
+
+    await assert.rejects(
+      () => client.ask({ prompt: "hi", mode: "auto", thinkingLevel: "high" }),
+      /does not support thinkingLevel/,
+    );
+
+    const syncsBefore1176 = bundleSyncCalls;
+    await assert.rejects(
+      () => client.getSession("nonexistent_session_xyz"),
+      (err: unknown) =>
+        err instanceof GeminiRpcError &&
+        err.code === 1176 &&
+        /not found or inaccessible/i.test(err.message),
+    );
+    assert.equal(bundleSyncCalls, syncsBefore1176);
+  } finally {
+    if (origHome === undefined) delete process.env.GEMINI_ASSISTANT_HOME;
+    else process.env.GEMINI_ASSISTANT_HOME = origHome;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

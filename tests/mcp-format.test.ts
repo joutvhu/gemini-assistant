@@ -265,10 +265,21 @@ test("formatMcpAskResponse, formatMcpSessionHistory, formatMcpSessionsList, form
 
   const searchOut = formatMcpSearchSessions([
     { conversationId: "c_999", title: "Found", snippet: "hello world" },
+    {
+      conversationId: "c_long",
+      title: "Long Snippet",
+      snippet: "x".repeat(450),
+    },
   ]);
-  assert.deepEqual(searchOut, {
-    sessions: [{ conversationId: "c_999", title: "Found", snippet: "hello world" }],
+  const searchSessions = searchOut.sessions as Record<string, unknown>[];
+  assert.deepEqual(searchSessions[0], {
+    conversationId: "c_999",
+    title: "Found",
+    snippet: "hello world",
   });
+  assert.equal(typeof searchSessions[1].snippet, "string");
+  assert.equal((searchSessions[1].snippet as string).length, 300);
+  assert.ok((searchSessions[1].snippet as string).endsWith("..."));
 
   const syncOut = formatMcpSyncSchema({
     buildLabel: "boq_test",

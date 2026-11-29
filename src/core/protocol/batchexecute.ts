@@ -76,6 +76,8 @@ export function formatGeminiRpcErrorMessage(
       return `${operation} failed: model or routing configuration may have rotated (RPC error 1052). Try syncing schema (\`gemini-assistant sync-schema\`).`;
     case 1003:
       return `${operation} rejected: invalid or expired token/placeholder (RPC error 1003).`;
+    case 1176:
+      return `${operation}: conversation not found or inaccessible (RPC error 1176).`;
     default:
       return `${operation} failed with RPC error ${code}`;
   }
@@ -827,6 +829,15 @@ export async function listConversationTurns(
     `/app/${conversationId.replace(/^c_/, "")}`,
   );
   if (res.errorCode !== undefined) {
+    if (res.errorCode === 1176) {
+      throw new GeminiRpcError(
+        1176,
+        formatGeminiRpcErrorMessage(
+          1176,
+          `ListConversationTurns (${conversationId})`,
+        ),
+      );
+    }
     throw new ProtocolDriftError(
       `ListConversationTurns (${rpcid}) failed with RPC error ${res.errorCode}`,
     );
