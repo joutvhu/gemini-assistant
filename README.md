@@ -1,6 +1,6 @@
-# gemini-assistant
+# Gemini Assistant
 
-TypeScript CLI and MCP (Model Context Protocol) server that exposes Gemini Web as an assistant for AI coding agents without requiring a browser during normal operation.
+Browser-free CLI and MCP (Model Context Protocol) server for Google Gemini Web—providing multi-turn chat, reasoning modes, deep research, session management, and image/music/video generation with automatic watermark cleanup for AI coding agents.
 
 ## Architecture
 

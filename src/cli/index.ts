@@ -43,7 +43,9 @@ export function createCliProgram(): Command {
 
   program
     .name("gemini-assistant")
-    .description("CLI & MCP server integrating Gemini Web as an agent assistant")
+    .description(
+      "Browser-free CLI and MCP server for Google Gemini Web: chat, deep research, sessions, and media generation",
+    )
     .version(getPackageVersion())
     .option(
       "-a, --account <index>",
