@@ -20,24 +20,18 @@ Browser-free CLI and MCP (Model Context Protocol) server for Google Gemini Webâ€
 
 ## Setup & Usage
 
+### Installation
+
+Install globally from npm (requires Node.js 22+):
+
 ```bash
-npm install
-npm run build
+npm install -g gemini-assistant
 ```
 
-### Local Global Publish & Testing
-
-To build and install globally into your `npm install -g` prefix without publishing to the npm registry:
+Verify the installation:
 
 ```bash
-# Clean build, pack, and install globally (registers `gemini-assistant` for both CLI and `gemini-assistant mcp`)
-npm run local:publish
-
-# Clean build and generate a local .tgz tarball for inspection or manual install
-npm run local:pack
-
-# Remove the globally installed package
-npm run local:uninstall
+gemini-assistant --version
 ```
 
 ### 1. Authenticate (one-time)
