@@ -716,9 +716,19 @@ export class GeminiAssistantClient {
       }
     }
 
-    const resolvedMode = await this.resolveMode(
-      options.mode ?? inheritedModeId,
-    );
+    let effectiveModeInput = options.mode ?? inheritedModeId;
+    if (!effectiveModeInput && isNewSession && options.tool === "image") {
+      try {
+        const fast = await this.resolveMode("fast");
+        if (fast.detail?.unlocked !== false) {
+          effectiveModeInput = fast.id;
+        }
+      } catch {
+        // Fall back to default mode resolution
+      }
+    }
+
+    const resolvedMode = await this.resolveMode(effectiveModeInput);
 
     if (options.mode && resolvedMode.detail?.unlocked === false) {
       const unlockedNames = (await this.listModes())
@@ -1061,22 +1071,11 @@ export class GeminiAssistantClient {
   }
 
   async generateImage(options: GenerateImageOptions): Promise<AskResponse> {
-    let defaultMode = options.mode;
-    if (!defaultMode && !options.session) {
-      try {
-        const fast = await this.resolveMode("fast");
-        if (fast.detail?.unlocked !== false) {
-          defaultMode = fast.id;
-        }
-      } catch {
-        // Fall back to default mode resolution inside ask()
-      }
-    }
     return this.ask({
       prompt: options.prompt,
       files: options.files,
       session: options.session,
-      mode: defaultMode,
+      mode: options.mode,
       tool: "image",
       alias: options.alias,
       saveImages: true,

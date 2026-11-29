@@ -104,8 +104,7 @@ Exposed MCP tools:
 - `gemini_list_sessions`
 - `gemini_get_session`
 - `gemini_search_sessions`
-- `gemini_ask`
-- `gemini_generate_image`
+- `gemini_chat` (unified conversation, search, deep research, canvas, image, music, and video generation)
 - `gemini_rename_session`
 - `gemini_delete_session`
 - `gemini_sync_schema`
@@ -116,6 +115,8 @@ Exposed MCP tools:
 |---|---|---|
 | `GEMINI_ASSISTANT_HOME` | `%LOCALAPPDATA%\gemini-assistant` (Win) / `~/.local/share/gemini-assistant` | Override local state/cookie/schema directory |
 | `GEMINI_ACCOUNT_INDEX` | `0` | Default Google multi-account index (`-a, --account` overrides) |
-| `GEMINI_IMAGES_DIR` | `~/Pictures/gemini` | Default output directory for saved images (`image` / `ask --save-images`) |
+| `GEMINI_IMAGES_DIR` | `~/Pictures/gemini` | Default output directory for saved images (`image` / `gemini_chat`) |
+| `GEMINI_MUSIC_DIR` | `~/Music/gemini` | Default output directory for saved music (`music` / `gemini_chat`) |
+| `GEMINI_VIDEOS_DIR` | `~/Videos/gemini` | Default output directory for saved videos (`video` / `gemini_chat`) |
 | `GEMINI_STREAM_TIMEOUT_MS` | `180000` (`420000` for heavy tools / `deep_think`) | Override `StreamGenerate` timeout in milliseconds |
 | `GEMINI_NO_BROWSER_REFRESH` | unset | Set to `1` to disable silent headless `browser-profile/` cookie recovery |

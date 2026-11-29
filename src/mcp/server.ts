@@ -179,7 +179,7 @@ export function createGeminiMcpServer(accountIndex = 0): McpServer {
     {
       title: "Get Gemini Session History",
       description:
-        "Retrieve recent turns (prompts, answers, modes) of an existing conversation by conversationId (c_...) or local alias.",
+        "Retrieve recent turns (prompts, answers, modes, generated images/audio/video media, and pending async task status) of an existing conversation by conversationId (c_...) or local alias.",
       inputSchema: {
         session: z
           .string()
@@ -245,18 +245,18 @@ export function createGeminiMcpServer(accountIndex = 0): McpServer {
   );
 
   server.registerTool(
-    "gemini_ask",
+    "gemini_chat",
     {
-      title: "Ask Gemini Assistant",
+      title: "Chat or Generate with Gemini",
       description:
-        "Send a prompt to Gemini Web. Omit `session` to start a new conversation, or pass a `session` (conversationId c_... or local alias) to continue an existing conversation. Supports switching unlocked modes (auto, fast, thinking, pro, or raw modeId), selecting `thinkingLevel`, invoking a `tool` (search, canvas, image, deep_research, guided_learning, video, music), and attaching local `files`.",
+        "Unified Gemini Web conversation and generation tool. Omit `session` to start a new conversation, or pass `session` (conversationId c_... or local alias) to continue or refine an existing thread. Supports switching unlocked modes (auto, fast, thinking, pro, or raw modeId), selecting `thinkingLevel`, attaching local `files`, and invoking `tool`: search, canvas, image (defaults to fast mode on new sessions, upgrades 2x, auto-downloads PNG and removes watermark), music (auto-downloads MP3), video (polls async job and auto-downloads MP4), deep_research, or guided_learning.",
       inputSchema: {
-        prompt: z.string().min(1).describe("Prompt or question for Gemini"),
+        prompt: z.string().min(1).describe("Prompt, question, or generation instruction for Gemini"),
         session: z
           .string()
           .optional()
           .describe(
-            "Existing conversationId (c_...) or local alias to continue; omit for a new session",
+            "Existing conversationId (c_...) or local alias to continue/refine; omit for a new session",
           ),
         mode: z
           .string()
@@ -279,7 +279,7 @@ export function createGeminiMcpServer(accountIndex = 0): McpServer {
         files: z
           .array(z.string().min(1))
           .optional()
-          .describe("Optional local file paths to upload and attach to the prompt"),
+          .describe("Optional local file paths to upload and attach (e.g. documents, reference images for editing/img2video)"),
         alias: z
           .string()
           .optional()
@@ -294,34 +294,30 @@ export function createGeminiMcpServer(accountIndex = 0): McpServer {
           .boolean()
           .optional()
           .describe("Include reasoning/thoughts field when available"),
-        saveImages: z
-          .boolean()
-          .optional()
-          .describe("Download generated images locally (with 2x upscale and watermark removal by default)"),
         saveMedia: z
           .boolean()
           .optional()
-          .describe("Download generated audio/video files locally (for tool=music or tool=video)"),
+          .describe("Download generated images/audio/video locally (default true when media/images are generated; set false to return URLs only)"),
         includeVisualizerVideo: z
           .boolean()
           .optional()
-          .describe("When saving music, also download the MP4 visualizer video alongside the MP3 audio"),
+          .describe("When saving music, also download the MP4 visualizer video alongside the MP3 (default false)"),
         wait: z
           .boolean()
           .optional()
-          .describe("Poll async generation tasks (such as video) until finished (default true)"),
+          .describe("Poll async generation tasks (such as video) until finished (default true; if false, returns status='pending' with conversationId)"),
         outputDir: z
           .string()
           .optional()
-          .describe("Directory to save downloaded images/media when saveImages or saveMedia is true"),
+          .describe("Override output directory for downloaded files (defaults: ~/Pictures/gemini, ~/Music/gemini, ~/Videos/gemini)"),
         outputPath: z
           .string()
           .optional()
-          .describe("Explicit file path for a downloaded image/media when saveImages or saveMedia is true"),
+          .describe("Explicit output file path for a downloaded image/audio/video"),
         upscale2x: z
           .boolean()
           .optional()
-          .describe("Attempt c8o8Fe 2x upscale when saving images (default true)"),
+          .describe("Attempt c8o8Fe 2x upscale when saving generated images (default true)"),
         removeWatermark: z
           .boolean()
           .optional()
@@ -331,7 +327,7 @@ export function createGeminiMcpServer(accountIndex = 0): McpServer {
           .int()
           .positive()
           .optional()
-          .describe("Override stream/polling timeout in milliseconds"),
+          .describe("Override stream/polling timeout in milliseconds (default 180000, or 420000 for heavy tools/deep_think)"),
       },
       annotations: {
         readOnlyHint: false,
@@ -350,7 +346,6 @@ export function createGeminiMcpServer(accountIndex = 0): McpServer {
       alias,
       systemInstruction,
       includeThoughts,
-      saveImages,
       saveMedia,
       includeVisualizerVideo,
       wait,
@@ -361,6 +356,7 @@ export function createGeminiMcpServer(accountIndex = 0): McpServer {
       timeoutMs,
     }) => {
       try {
+        const shouldSave = saveMedia ?? true;
         const result = await client.ask({
           prompt,
           session,
@@ -371,8 +367,8 @@ export function createGeminiMcpServer(accountIndex = 0): McpServer {
           alias,
           systemInstruction,
           includeThoughts,
-          saveImages,
-          saveMedia,
+          saveImages: shouldSave,
+          saveMedia: shouldSave,
           includeVisualizerVideo,
           wait,
           outputDir,
@@ -381,199 +377,6 @@ export function createGeminiMcpServer(accountIndex = 0): McpServer {
           removeWatermark,
           timeoutMs,
         });
-        return toJsonResult(formatMcpAskResponse(result));
-      } catch (err) {
-        return toToolError(err);
-      }
-    },
-  );
-
-  server.registerTool(
-    "gemini_generate_image",
-    {
-      title: "Generate or Edit Image with Gemini",
-      description:
-        "Generate or edit images using Gemini Web, automatically upgrade to 2x resolution via c8o8Fe when available, download full-resolution PNGs to disk, and remove the Gemini sparkle watermark by default. To refine a previously generated image, pass its `session` (conversationId or alias) rather than re-uploading the output PNG.",
-      inputSchema: {
-        prompt: z
-          .string()
-          .min(1)
-          .describe("Natural-language image prompt or editing instruction"),
-        files: z
-          .array(z.string().min(1))
-          .optional()
-          .describe("Optional local reference image paths for editing/img2img"),
-        session: z
-          .string()
-          .optional()
-          .describe("Existing conversationId (c_...) or local alias to continue refining"),
-        mode: z
-          .string()
-          .optional()
-          .describe("Optional mode alias or ID (defaults to fast for new image sessions)"),
-        alias: z
-          .string()
-          .optional()
-          .describe("Optional local alias for this session"),
-        outputPath: z
-          .string()
-          .optional()
-          .describe("Optional explicit output file path for the saved PNG"),
-        outputDir: z
-          .string()
-          .optional()
-          .describe("Optional output directory (defaults to ~/Pictures/gemini or GEMINI_IMAGES_DIR)"),
-        upscale2x: z
-          .boolean()
-          .optional()
-          .describe("Attempt c8o8Fe 2x full-resolution upscale (default true)"),
-        removeWatermark: z
-          .boolean()
-          .optional()
-          .describe("Remove the Gemini sparkle watermark via reverse alpha-blending (default true)"),
-        timeoutMs: z
-          .number()
-          .int()
-          .positive()
-          .optional()
-          .describe("Override stream timeout in milliseconds (default 420000 for image tool)"),
-      },
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: false,
-        openWorldHint: true,
-      },
-    },
-    async (args) => {
-      try {
-        const result = await client.generateImage(args);
-        return toJsonResult(formatMcpAskResponse(result));
-      } catch (err) {
-        return toToolError(err);
-      }
-    },
-  );
-
-  server.registerTool(
-    "gemini_generate_music",
-    {
-      title: "Generate Music with Gemini",
-      description:
-        "Generate a music track with Gemini Web (Lyria) and download the audio MP3 locally (plus optional MP4 visualizer video).",
-      inputSchema: {
-        prompt: z
-          .string()
-          .min(1)
-          .describe("Natural-language music prompt (genre, mood, instruments, lyrics/instrumental, duration)"),
-        files: z
-          .array(z.string().min(1))
-          .optional()
-          .describe("Optional local reference file paths"),
-        session: z
-          .string()
-          .optional()
-          .describe("Existing conversationId (c_...) or local alias to continue"),
-        mode: z
-          .string()
-          .optional()
-          .describe("Optional mode alias or ID"),
-        alias: z
-          .string()
-          .optional()
-          .describe("Optional local alias for this session"),
-        outputPath: z
-          .string()
-          .optional()
-          .describe("Optional explicit output file path for the saved audio file"),
-        outputDir: z
-          .string()
-          .optional()
-          .describe("Optional output directory (defaults to ~/Music/gemini or GEMINI_MUSIC_DIR)"),
-        includeVisualizerVideo: z
-          .boolean()
-          .optional()
-          .describe("Also download the generated MP4 visualizer video alongside the MP3 (default false)"),
-        timeoutMs: z
-          .number()
-          .int()
-          .positive()
-          .optional()
-          .describe("Override stream/download timeout in milliseconds"),
-      },
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: false,
-        openWorldHint: true,
-      },
-    },
-    async (args) => {
-      try {
-        const result = await client.generateMusic(args);
-        return toJsonResult(formatMcpAskResponse(result));
-      } catch (err) {
-        return toToolError(err);
-      }
-    },
-  );
-
-  server.registerTool(
-    "gemini_generate_video",
-    {
-      title: "Generate Video with Gemini",
-      description:
-        "Generate a video with Gemini Web (Veo), poll until rendering completes (unless wait=false), and download the resulting MP4 locally.",
-      inputSchema: {
-        prompt: z
-          .string()
-          .min(1)
-          .describe("Natural-language video prompt (scene, motion, lighting, aspect ratio)"),
-        files: z
-          .array(z.string().min(1))
-          .optional()
-          .describe("Optional local reference image/video paths for image-to-video"),
-        session: z
-          .string()
-          .optional()
-          .describe("Existing conversationId (c_...) or local alias to continue"),
-        mode: z
-          .string()
-          .optional()
-          .describe("Optional mode alias or ID"),
-        alias: z
-          .string()
-          .optional()
-          .describe("Optional local alias for this session"),
-        outputPath: z
-          .string()
-          .optional()
-          .describe("Optional explicit output file path for the saved MP4"),
-        outputDir: z
-          .string()
-          .optional()
-          .describe("Optional output directory (defaults to ~/Videos/gemini or GEMINI_VIDEOS_DIR)"),
-        wait: z
-          .boolean()
-          .optional()
-          .describe("Wait and poll until video generation completes (default true; if false, returns pending session ID)"),
-        timeoutMs: z
-          .number()
-          .int()
-          .positive()
-          .optional()
-          .describe("Override polling/download timeout in milliseconds (default 420000)"),
-      },
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: false,
-        openWorldHint: true,
-      },
-    },
-    async (args) => {
-      try {
-        const result = await client.generateVideo(args);
         return toJsonResult(formatMcpAskResponse(result));
       } catch (err) {
         return toToolError(err);
