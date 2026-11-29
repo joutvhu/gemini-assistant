@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
@@ -164,4 +165,73 @@ test("MCP stdio server lists all 7 tools and exits cleanly on stdin close", asyn
   assert.ok(!toolNames.includes("gemini_generate_music"));
   assert.ok(!toolNames.includes("gemini_generate_video"));
   assert.ok(!toolNames.includes("gemini_remove_watermark"));
+});
+
+test("auth logout clears cookies and browser-profile by default, and supports --keep-profile, --all, and --json", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gem-logout-test-"));
+  const entryPath = path.resolve("dist/index.js");
+  const env = { ...process.env, GEMINI_ASSISTANT_HOME: tmpDir };
+  try {
+    const cookiesFile = path.join(tmpDir, "cookies.enc.json");
+    const profileDir = path.join(tmpDir, "browser-profile");
+    const sessionsFile = path.join(tmpDir, "sessions.json");
+
+    fs.writeFileSync(cookiesFile, "{}", "utf8");
+    fs.mkdirSync(profileDir, { recursive: true });
+    fs.writeFileSync(path.join(profileDir, "Preferences"), "{}", "utf8");
+    fs.writeFileSync(sessionsFile, "{}", "utf8");
+
+    // --keep-profile only clears cookies, preserving browser-profile and sessions
+    const r1 = spawnSync(
+      process.execPath,
+      [entryPath, "auth", "logout", "--keep-profile", "--json"],
+      { encoding: "utf8", env },
+    );
+    assert.equal(r1.status, 0);
+    assert.deepEqual(JSON.parse(r1.stdout), {
+      clearedCookies: true,
+      clearedBrowserProfile: false,
+      clearedSessions: false,
+    });
+    assert.equal(fs.existsSync(cookiesFile), false);
+    assert.equal(fs.existsSync(profileDir), true);
+    assert.equal(fs.existsSync(sessionsFile), true);
+
+    // Default logout clears both cookies and browser-profile, preserving sessions
+    fs.writeFileSync(cookiesFile, "{}", "utf8");
+    const r2 = spawnSync(
+      process.execPath,
+      [entryPath, "auth", "logout", "--json"],
+      { encoding: "utf8", env },
+    );
+    assert.equal(r2.status, 0);
+    assert.deepEqual(JSON.parse(r2.stdout), {
+      clearedCookies: true,
+      clearedBrowserProfile: true,
+      clearedSessions: false,
+    });
+    assert.equal(fs.existsSync(cookiesFile), false);
+    assert.equal(fs.existsSync(profileDir), false);
+    assert.equal(fs.existsSync(sessionsFile), true);
+
+    // Logout with --all clears cookies, browser-profile, and sessions
+    fs.writeFileSync(cookiesFile, "{}", "utf8");
+    fs.mkdirSync(profileDir, { recursive: true });
+    const r3 = spawnSync(
+      process.execPath,
+      [entryPath, "auth", "logout", "--all", "--json"],
+      { encoding: "utf8", env },
+    );
+    assert.equal(r3.status, 0);
+    assert.deepEqual(JSON.parse(r3.stdout), {
+      clearedCookies: true,
+      clearedBrowserProfile: true,
+      clearedSessions: true,
+    });
+    assert.equal(fs.existsSync(cookiesFile), false);
+    assert.equal(fs.existsSync(profileDir), false);
+    assert.equal(fs.existsSync(sessionsFile), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

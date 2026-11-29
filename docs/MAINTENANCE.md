@@ -29,8 +29,8 @@ GeminiAssistantClient (`src/core/client.ts`)
   │     ├── media-download.ts — Audio/video downloader (prefers `contribution.usercontent.google.com/download`)
   │     └── watermark.ts     — Pure-TS `pngjs` self-calibrating reverse alpha-blending (auto-invoked on download)
   └── Protocol Layer (`src/core/protocol/`):
-        ├── wiz-bootstrap.ts — `GET /app` -> `window.WIZ_global_data` + JS bundle URLs
-        ├── schema-sync.ts   — Auto-syncs RPC IDs, proto enums, and field maps keyed by `cfb2h`
+        ├── wiz-bootstrap.ts — `GET /app` -> `window.WIZ_global_data` + JS bundle URLs (with value-pattern & bundle key discovery)
+        ├── schema-sync.ts   — Auto-syncs RPC IDs, WIZ keys, proto enums, and field maps keyed by `cfb2h` (+ optional `schema-overrides.json`)
         ├── batchexecute.ts  — `GetUserStatus`, `ListConversations`, `ListConversationTurns`,
         │                      `SearchConversations`, `UpdateConversation`, `DeleteConversation`,
         │                      `CheckGxuBudget`, `CheckModeFeatureQuota`, `DownloadGeneratedImage` (`c8o8Fe`)
@@ -53,7 +53,8 @@ Override location with `GEMINI_ASSISTANT_HOME`.
 |---|---|
 | `master.key` | 32-byte AES key protected via Windows DPAPI `CurrentUser` (`raw` fallback with `0600` on non-Windows). |
 | `cookies.enc.json` | AES-256-GCM encrypted cookie jar (`__Secure-1PSID`, `__Secure-1PSIDTS`, `SAPISID`, etc.). |
-| `schema-cache.json` | Cached `GeminiSchema` (`buildLabel`, `rpcids`, `enums`, `protocol` field maps, `waaApiKey`). |
+| `schema-cache.json` | Cached `GeminiSchema` (`buildLabel`, `rpcids`, `wizKeys`, `enums`, `protocol` field maps, `waaApiKey`). |
+| `schema-overrides.json` | Optional manual JSON overrides for `rpcids`, `wizKeys`, `enums`, `protocol` (or `GEMINI_SCHEMA_OVERRIDES`). |
 | `sessions.json` (`sessions.u<index>.json`) | Per-account local alias -> `conversationId` (`c_...`), `lastResponseId`, `lastChoiceId`, `lastModeId`, `turnCount`. |
 | `browser-profile/` | Isolated Chromium user-data-dir for two-phase `auth login`. |
 | `locks/` | Advisory lock files for concurrent agent invocations. |
@@ -64,8 +65,9 @@ Override location with `GEMINI_ASSISTANT_HOME`.
 
 ### A. Bootstrap & Auth Detection (`src/core/protocol/wiz-bootstrap.ts`)
 - Authenticated `https://gemini.google.com/app` HTML **still contains** `accounts.google.com/ServiceLogin` links inside the account-switcher menu.
-- **Invariant**: Always parse `window.WIZ_global_data` and check `SNlM0e` **first**. Only treat `ServiceLogin` / `v3/signin` as unauthenticated when `WIZ_global_data` or `SNlM0e` is missing.
-- Important `WIZ_global_data` keys extracted:
+- **Invariant**: Always parse `window.WIZ_global_data` and check `at` (`SNlM0e`) **first**. Only treat `ServiceLogin` / `v3/signin` as unauthenticated when `WIZ_global_data` or `at` is missing.
+- **Dynamic WIZ key resolution**: Keys are resolved via `SchemaRegistry.getWizKeys()` (`BASELINE_WIZ_KEYS` + synced `wizKeys` + `schema-overrides.json`), with value-pattern fallbacks for `buildLabel` (`^boq_gemini-web-uiserver_`), `apiKey` (`^AIza...`), `uploadUrl`, and `paBaseUrl`. If `buildLabel` is unrecognizable or `at` is missing on an unseen `buildLabel`, `fetchWizBootstrap` probes the live JS bundle via `extractWizKeysFromBundle()`; on an already-synced `buildLabel`, expired sessions skip downloading the bundle and fail fast with `AuthRequiredError`.
+- Important `WIZ_global_data` keys extracted (baseline names):
   - `SNlM0e` -> `at` (CSRF / `batchexecute` & `StreamGenerate` token)
   - `cfb2h` -> `buildLabel` (`bl`, e.g. `boq_gemini-web-uiserver_...`) — also the cache key for `SchemaRegistry`
   - `FdrFJe` -> `f.sid`
@@ -169,7 +171,8 @@ Because Google's Closure Compiler minifies variable/property names but preserves
 | **Header `525001261` fields** | `b.modeVariantId)` and `525001261` | Literal keys `modeId`, `locale`, `isTemporaryChat`, `modeCategory`, `thinkingLevel`, `hub`, `modeVariantId`, `routingVariantId`, `requestSource` sit next to their jspb field setters. Note: scope `locale` strictly to `b.locale` (`field 7`); unrelated classes define `setLocale` at `field 4`. |
 | **`StreamGenerateRequest` fields** | `.thinkingLevel` and `.requestedModeCategory` | Verify proto field numbers (`81` -> index `80`, `80` -> index `79`, `56` -> index `55`) in `BASELINE_PROTOCOL.streamGenerateReq`. |
 | **Enums (`FeatureMode`, `ThinkingLevel`, `ModeCategory`)** | `"assistant.lamda.FeatureMode"`, `THINKING_LEVEL_UNSPECIFIED`, `MODE_CATEGORY_UNSPECIFIED` | Parse balanced `[...]` from `"assistant.lamda.FeatureMode"` (there are 70+ entries; never fixed-slice). |
-| **`GetUserStatus` response layout** | `"GetUserStatus"` (e.g. `.pipe(_.kD("GetUserStatus")`) | Inside its handler, verify `modesList` (`field 16`), `accountCapabilities` (`field 18`), `tools` (`field 20`), and `policyRoot` (`field 25` — the variable passed alongside `modesVar`, not earlier `field 22`). Note: minified Closure helpers like `_.kD`, `_.Ng`, `_.Jf`, `_.eg`, `_.l` in `extractProtocolFromBundle` can be renamed across builds and are the first regexes to check if auto-sync stops extracting field maps. |
+| **`GetUserStatus` response layout** | `"GetUserStatus"` (e.g. `.pipe(_.<fn>("GetUserStatus")`) | Inside its handler, verify `modesList` (`field 16`), `accountCapabilities` (`field 18`), `tools` (`field 20`), and `policyRoot` (`field 25` — the variable passed alongside `modesVar`, not earlier `field 22`). `extractProtocolFromBundle` matches Closure helpers generically (`_\.[a-zA-Z0-9_$]+`), so check structural patterns if Google changes the handler expression shape. |
+| **`WIZ_global_data` key names** | `.configure(`, `setParam("bl",`, `setParam("f.sid",`, `"X-Server-Token"`, `"X-Tenant-Id":"bard-storage"`, `get languageCode()` | Check `extractWizKeysFromBundle()` in `schema-sync.ts` and `BASELINE_WIZ_KEYS` if any key is missing in `schema-cache.json`. |
 | **Scotty upload headers** | `bard-storage` and `X-Goog-Upload-Protocol` | Check `upload.ts` headers and `WIZ_global_data` keys (`h1eoVe`, `qKIAYe`, `Ylro7b`). |
 | **Conversation list / turns / rename / delete** | `BardFrontendService.ListConversations`, `ListConversationTurns`, `UpdateConversation`, `BatchDeleteConversations` | Verify array payload & response tuple indices in `batchexecute.ts` (note: minified helper names like `_.mue=function` vary per build, so anchor on the `/BardFrontendService.<Method>` strings first). |
 

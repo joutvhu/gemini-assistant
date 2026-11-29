@@ -7,7 +7,7 @@ Browser-free CLI and MCP (Model Context Protocol) server for Google Gemini Webâ€
 - **Desktop Profile Alignment (`src/core/config/paths.ts`)**: Reads the locally installed official Gemini Windows desktop client (`%LOCALAPPDATA%\Google\Gemini\app-*\resources\app.asar`) to keep `User-Agent` and client version aligned across Omaha updates.
 - **Encrypted Cookie Store (`src/core/auth/cookie-store.ts`)**: Stores Google session cookies locally in `%LOCALAPPDATA%\gemini-assistant\cookies.enc.json` using AES-256-GCM with a master key protected by Windows DPAPI.
 - **Browser-Free HTTP + TLS Impersonation (`src/core/transport/http-client.ts`)**: Uses `impit` (`browser: "chrome"`) with cross-process file locking (`lock.ts`), proactive `accounts.google.com/RotateCookies` refresh (`rotate.ts`), and silent headless `browser-profile/` fallback recovery (`cdp-browser.ts`).
-- **Auto-Syncing Protocol Schema (`src/core/protocol/wiz-bootstrap.ts`, `schema-sync.ts`)**: Extracts `WIZ_global_data` (`SNlM0e`, `cfb2h`, `FdrFJe`, `d2zJAe`, `PI9WOb`) from `https://gemini.google.com/app` (with `/faq` fallback) and caches `BardFrontendService` RPC IDs keyed by `cfb2h` build label, automatically re-syncing from the live `boq-gemini-web-uiserver` JS bundle when Google deploys updates.
+- **Auto-Syncing Protocol Schema (`src/core/protocol/wiz-bootstrap.ts`, `schema-sync.ts`)**: Extracts `WIZ_global_data` (`SNlM0e`, `cfb2h`, `FdrFJe`, `d2zJAe`, `PI9WOb`, etc.) from `https://gemini.google.com/app` (with `/faq` and value-pattern fallbacks) and caches `BardFrontendService` RPC IDs, enums, protobuf field maps, and `WIZ_global_data` key mappings keyed by `cfb2h` build labelâ€”automatically re-syncing from the live `boq-gemini-web-uiserver` JS bundle when Google deploys updates (and supporting optional `schema-overrides.json`).
 - **Image, Music & Video Generation + Watermark Cleanup (`src/core/media/`, `src/core/protocol/media-parse.ts`)**: Parses generated images (`cand[12][0]["8"]`), upgrades 2x via `DownloadGeneratedImage` (`c8o8Fe`), downloads full-resolution `=s0?alr=yes` PNGs with manual redirect handling, and removes the Gemini sparkle watermark via pure-TypeScript `pngjs` reverse alpha-blending. Also parses Lyria music (`"87"`) and Veo async video (`"60"` / `root[2]`), polling `ListConversationTurns` until completion and downloading MP3/MP4 files.
 - **Multi-Mode & Session Continuity**:
   - `otAQ7b` (`GetUserStatus`) dynamically fetches available modes (`auto`, `fast`, `thinking`, `pro`, or raw `modeId`), lock states, thinking levels, and tool groups.
@@ -43,6 +43,15 @@ gemini-assistant auth login
 # Or import cookies from a JSON array, Netscape cookies.txt, or Cookie header
 gemini-assistant auth import --file cookies.json
 gemini-assistant auth import --file cookies.txt
+
+# Full sign-out: clears stored cookies and browser-profile (next login requires account/password)
+gemini-assistant auth logout
+
+# Clear only stored cookies (keeps browser-profile for fast re-login)
+gemini-assistant auth logout --keep-profile
+
+# Clear everything for this account (cookies, browser-profile, local session store)
+gemini-assistant auth logout --all --json
 ```
 
 ### 2. Verify & Sync
@@ -115,3 +124,4 @@ Exposed MCP tools:
 | `GEMINI_VIDEOS_DIR` | `~/Videos/gemini` | Default output directory for saved videos (`video` / `gemini_chat`) |
 | `GEMINI_STREAM_TIMEOUT_MS` | `180000` (`420000` for heavy tools / `deep_think`) | Override `StreamGenerate` timeout in milliseconds |
 | `GEMINI_NO_BROWSER_REFRESH` | unset | Set to `1` to disable silent headless `browser-profile/` cookie recovery |
+| `GEMINI_SCHEMA_OVERRIDES` | `<dataDir>/schema-overrides.json` | Override path to optional JSON schema overrides (`rpcids`, `wizKeys`, `enums`, `protocol`) |

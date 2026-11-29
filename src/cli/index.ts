@@ -131,11 +131,43 @@ export function createCliProgram(): Command {
 
   authCmd
     .command("logout")
-    .description("Clear locally stored encrypted cookies")
-    .action((_opts, cmd) => {
+    .description(
+      "Sign out by clearing stored encrypted cookies and browser-profile",
+    )
+    .option(
+      "--keep-profile",
+      "Keep Chrome/Edge browser-profile (clear only encrypted cookies)",
+      false,
+    )
+    .option(
+      "--sessions",
+      "Also delete local session alias history for this account",
+      false,
+    )
+    .option(
+      "--all",
+      "Clear cookies, browser-profile, and local session store for this account",
+      false,
+    )
+    .option("--json", "Output JSON")
+    .action((opts, cmd) => {
       const client = new GeminiAssistantClient(getAccountIndex(cmd));
-      client.logout();
-      console.log("Cleared stored cookies.");
+      const res = client.logout({
+        keepProfile: Boolean(opts.keepProfile),
+        sessions: Boolean(opts.sessions),
+        all: Boolean(opts.all),
+      });
+      printOutput(res, opts.json, () => {
+        const cleared: string[] = [];
+        if (res.clearedCookies) cleared.push("cookies");
+        if (res.clearedBrowserProfile) cleared.push("browser-profile");
+        if (res.clearedSessions) cleared.push("sessions");
+        console.log(
+          cleared.length > 0
+            ? `Cleared ${cleared.join(", ")}.`
+            : "Nothing stored to clear.",
+        );
+      });
     });
 
   // --- status & sync ---

@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import {
   loginWithBrowser,
@@ -16,6 +17,8 @@ import {
 } from "./auth/rotate.js";
 import {
   DesktopProfileInfo,
+  getBrowserProfileDir,
+  getCookiesPath,
   getDataDir,
   getImagesDir,
   getMusicDir,
@@ -412,9 +415,42 @@ export class GeminiAssistantClient {
     return this.cookieStore.summarize();
   }
 
-  logout(): void {
+  logout(options: {
+    keepProfile?: boolean;
+    sessions?: boolean;
+    all?: boolean;
+  } = {}): {
+    clearedCookies: boolean;
+    clearedBrowserProfile: boolean;
+    clearedSessions: boolean;
+  } {
+    const clearedCookies = fs.existsSync(getCookiesPath());
     this.cookieStore.clear();
     this.invalidateCaches();
+
+    let clearedBrowserProfile = false;
+    if (options.all || !options.keepProfile) {
+      const profileDir = getBrowserProfileDir();
+      if (fs.existsSync(profileDir)) {
+        fs.rmSync(profileDir, { recursive: true, force: true });
+        clearedBrowserProfile = true;
+      }
+    }
+
+    let clearedSessions = false;
+    if (options.all || options.sessions) {
+      const sessionsPath = getSessionsStorePath(this.accountIndex);
+      if (fs.existsSync(sessionsPath)) {
+        fs.unlinkSync(sessionsPath);
+        clearedSessions = true;
+      }
+    }
+
+    return {
+      clearedCookies,
+      clearedBrowserProfile,
+      clearedSessions,
+    };
   }
 
   async rotateCookies(): Promise<RotateResult> {
