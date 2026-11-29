@@ -2,6 +2,7 @@ import { ChildProcess, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { getBrowserProfileDir } from "../config/paths.js";
+import { withFileLock } from "../transport/lock.js";
 import { StoredCookie } from "./cookie-store.js";
 
 interface CdpTarget {
@@ -269,7 +270,9 @@ export async function loginWithBrowser(
       const { cookies } = await client.call<{ cookies: StoredCookie[] }>(
         "Network.getAllCookies",
       );
-      const googleCookies = cookies.filter((c) => c.domain.includes("google.com"));
+      const googleCookies = cookies.filter((c) =>
+        isGoogleAuthCookieDomain(c.domain),
+      );
       const hasPsid = googleCookies.some(
         (c) => c.name === "__Secure-1PSID" && c.value.length > 10,
       );
@@ -295,6 +298,154 @@ export async function loginWithBrowser(
       // ignore
     }
   }
+}
+
+function isGoogleAuthCookieDomain(rawDomain: string): boolean {
+  const d = rawDomain.trim().toLowerCase().replace(/^\./, "");
+  return (
+    d === "google.com" ||
+    d.endsWith(".google.com") ||
+    /^([a-z0-9-]+\.)*google\.[a-z]{2,3}(\.[a-z]{2})?$/.test(d)
+  );
+}
+
+/**
+ * Silent headless cookie refresh using the persistent `browser-profile/`
+ * created during `auth login`. When short-lived `.google.com` cookies such as
+ * `__Secure-1PSIDTS` go stale, opening `/app` in headless Chrome/Edge triggers
+ * Google's passive `accounts.google.com` refresh (`LSID`/`__Host-1PLSID`) and
+ * returns fresh cookies without user interaction. Returns `null` if no profile
+ * exists or if Google requires interactive sign-in.
+ */
+export async function refreshCookiesWithBrowserProfile(
+  options: {
+    accountIndex?: number;
+    browser?: "auto" | "chrome" | "edge";
+    timeoutMs?: number;
+  } = {},
+): Promise<StoredCookie[] | null> {
+  if (process.env.GEMINI_NO_BROWSER_REFRESH === "1") {
+    return null;
+  }
+
+  const profileDir = getBrowserProfileDir();
+  if (!fs.existsSync(profileDir)) {
+    return null;
+  }
+
+  const exe = findLocalBrowserExecutable(options.browser ?? "auto");
+  if (!exe) {
+    return null;
+  }
+
+  const startUrl =
+    options.accountIndex && options.accountIndex > 0
+      ? `https://gemini.google.com/u/${options.accountIndex}/app`
+      : "https://gemini.google.com/app";
+  const timeoutMs = options.timeoutMs ?? 20_000;
+
+  return withFileLock(
+    "browser-refresh",
+    async () => {
+      const cdpProc = spawn(
+        exe,
+        [
+          "--headless=new",
+          "--remote-debugging-port=0",
+          `--user-data-dir=${profileDir}`,
+          "--no-first-run",
+          "--no-default-browser-check",
+          "--disable-gpu",
+          startUrl,
+        ],
+        { stdio: ["ignore", "ignore", "pipe"], windowsHide: true },
+      );
+
+      let client: CdpClient | null = null;
+      try {
+        const port = await waitForDebuggerPort(cdpProc, 15_000);
+        await sleep(500);
+        const target = await getPageTarget(port);
+        client = await CdpClient.connect(target.webSocketDebuggerUrl!);
+        await client.call("Network.enable");
+        await client.call("Runtime.enable");
+
+        const deadline = Date.now() + timeoutMs;
+        let sawSignInSince = 0;
+
+        while (Date.now() < deadline) {
+          const stateRes = await client
+            .call<{
+              result?: {
+                value?: {
+                  host: string;
+                  pathname: string;
+                  ready: string;
+                  hasSnlm0e: boolean;
+                };
+              };
+            }>("Runtime.evaluate", {
+              expression:
+                "({ host: location.hostname, pathname: location.pathname, ready: document.readyState, hasSnlm0e: Boolean(window.WIZ_global_data && window.WIZ_global_data.SNlM0e) })",
+              returnByValue: true,
+            })
+            .catch(() => null);
+
+          const st = stateRes?.result?.value;
+          if (st?.host === "gemini.google.com" && st.hasSnlm0e) {
+            await sleep(250);
+            const { cookies } = await client.call<{ cookies: StoredCookie[] }>(
+              "Network.getAllCookies",
+            );
+            const googleCookies = cookies.filter((c) =>
+              isGoogleAuthCookieDomain(c.domain),
+            );
+            const hasPsid = googleCookies.some(
+              (c) => c.name === "__Secure-1PSID" && c.value.length > 10,
+            );
+            const hasSapisid = googleCookies.some(
+              (c) =>
+                (c.name === "SAPISID" || c.name === "__Secure-3PAPISID") &&
+                c.value.length > 5,
+            );
+            if (hasPsid && hasSapisid) {
+              return googleCookies;
+            }
+          }
+
+          if (
+            st?.host === "accounts.google.com" &&
+            st.ready === "complete" &&
+            (st.pathname.includes("/signin") ||
+              st.pathname.includes("/ServiceLogin") ||
+              st.pathname.includes("/challenge"))
+          ) {
+            if (!sawSignInSince) sawSignInSince = Date.now();
+            // Give passive redirects a few seconds to bounce back; if stuck on login UI, abort early.
+            if (Date.now() - sawSignInSince > 4_000) {
+              return null;
+            }
+          } else {
+            sawSignInSince = 0;
+          }
+
+          await sleep(400);
+        }
+
+        return null;
+      } catch {
+        return null;
+      } finally {
+        client?.close();
+        try {
+          cdpProc.kill();
+        } catch {
+          // ignore
+        }
+      }
+    },
+    { timeoutMs: 35_000, staleMs: 60_000 },
+  );
 }
 
 /**

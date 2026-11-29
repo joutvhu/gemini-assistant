@@ -2,13 +2,18 @@ import path from "node:path";
 import {
   loginWithBrowser,
   BrowserLoginOptions,
+  refreshCookiesWithBrowserProfile,
 } from "./auth/cdp-browser.js";
 import {
   CookieStore,
   parseCookieImport,
   StoredCookie,
 } from "./auth/cookie-store.js";
-import { rotateGoogleCookies, RotateResult } from "./auth/rotate.js";
+import {
+  rotateGoogleCookies,
+  RotateResult,
+  shouldProactivelyRotate,
+} from "./auth/rotate.js";
 import {
   DesktopProfileInfo,
   getDataDir,
@@ -157,6 +162,8 @@ export class GeminiAssistantClient {
   private wizCachedAt = 0;
   private modesCache: GeminiMode[] | null = null;
   private modesCachedAt = 0;
+  private proactiveRotatePromise: Promise<void> | null = null;
+  private browserRefreshPromise: Promise<boolean> | null = null;
 
   constructor(private readonly accountIndex = 0) {
     this.cookieStore = new CookieStore();
@@ -172,7 +179,55 @@ export class GeminiAssistantClient {
     this.modesCachedAt = 0;
   }
 
+  private async proactiveRotateOnce(): Promise<void> {
+    if (this.proactiveRotatePromise) {
+      return this.proactiveRotatePromise;
+    }
+    this.proactiveRotatePromise = rotateGoogleCookies(
+      this.cookieStore,
+      this.http,
+      { ifDueOnly: true },
+    )
+      .then(() => undefined)
+      .catch(() => undefined)
+      .finally(() => {
+        this.proactiveRotatePromise = null;
+      });
+    return this.proactiveRotatePromise;
+  }
+
+  private async tryBrowserProfileRefresh(
+    mtimeBefore: number,
+  ): Promise<boolean> {
+    if (this.browserRefreshPromise) {
+      return this.browserRefreshPromise;
+    }
+    this.browserRefreshPromise = (async () => {
+      // If a concurrent process already refreshed cookies.enc.json while we waited,
+      // reuse those cookies instead of launching a second headless browser.
+      this.cookieStore.reload();
+      if (this.cookieStore.getFileMtimeMs() > mtimeBefore) {
+        return true;
+      }
+      const cookies = await refreshCookiesWithBrowserProfile({
+        accountIndex: this.accountIndex,
+      });
+      if (!cookies || cookies.length === 0) {
+        return false;
+      }
+      await this.cookieStore.upsertManyLocked(cookies);
+      this.invalidateCaches();
+      return true;
+    })().finally(() => {
+      this.browserRefreshPromise = null;
+    });
+    return this.browserRefreshPromise;
+  }
+
   private async ensureBootstrap(force = false): Promise<WizBootstrapData> {
+    if (!force && shouldProactivelyRotate(this.cookieStore)) {
+      await this.proactiveRotateOnce();
+    }
     if (
       this.wizCache &&
       !force &&
@@ -207,19 +262,56 @@ export class GeminiAssistantClient {
         if (!summary.hasPsid || !summary.hasSapisid) {
           throw err;
         }
+
+        // Tier 1: pure-HTTP RotateCookies
+        let wizAfterRotate: WizBootstrapData | null = null;
         try {
           await rotateGoogleCookies(this.cookieStore, this.http);
-          const wiz = await this.ensureBootstrap(true);
-          return await fn(wiz);
-        } catch (retryErr) {
-          if (retryErr instanceof AuthRequiredError) throw retryErr;
+          wizAfterRotate = await this.ensureBootstrap(true);
+        } catch (rotateErr) {
+          if (!(rotateErr instanceof AuthRequiredError)) {
+            const origMsg = err.message;
+            const retryMsg =
+              rotateErr instanceof Error
+                ? rotateErr.message
+                : String(rotateErr);
+            throw new AuthRequiredError(
+              `${origMsg} (auto-recovery failed: ${retryMsg})`,
+            );
+          }
+        }
+
+        if (wizAfterRotate) {
+          try {
+            return await fn(wizAfterRotate);
+          } catch (fnErr) {
+            if (!(fnErr instanceof AuthRequiredError)) {
+              throw fnErr;
+            }
+          }
+        }
+
+        // Tier 2: silent headless browser-profile refresh (uses long-lived LSID/__Host-1PLSID)
+        const mtimeAfterRotate = this.cookieStore.getFileMtimeMs();
+        try {
+          const refreshed = await this.tryBrowserProfileRefresh(mtimeAfterRotate);
+          if (refreshed) {
+            const wiz = await this.ensureBootstrap(true);
+            return await fn(wiz);
+          }
+        } catch (browserErr) {
+          if (browserErr instanceof AuthRequiredError) throw browserErr;
           const origMsg = err.message;
           const retryMsg =
-            retryErr instanceof Error ? retryErr.message : String(retryErr);
+            browserErr instanceof Error
+              ? browserErr.message
+              : String(browserErr);
           throw new AuthRequiredError(
-            `${origMsg} (auto-recovery failed: ${retryMsg})`,
+            `${origMsg} (browser-profile refresh failed: ${retryMsg})`,
           );
         }
+
+        throw err;
       }
       if (idempotent && err instanceof ProtocolDriftError) {
         const wiz = await this.ensureBootstrap(true);

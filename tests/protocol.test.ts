@@ -30,6 +30,8 @@ import {
   parseWizGlobalDataFromHtml,
   prepareGeminiImageDownloadUrl,
   readInstalledDesktopProfile,
+  refreshCookiesWithBrowserProfile,
+  shouldProactivelyRotate,
 } from "../dist/index.js";
 
 test("protobuf roundtrip for ProcessSession payloads and headers", () => {
@@ -599,4 +601,57 @@ test("parseStreamGenerateResponse strips markdown image placeholder without capt
   const res = parseStreamGenerateResponse(`)]}'\n\n${frame.length}\n${frame}`, "56fdd199312815e2");
   assert.equal(res.text, "Look:\n\nDone.");
   assert.equal(res.images?.[0].placeholder, "http://googleusercontent.com/image_generation_content/0_1052");
+});
+
+test("shouldProactivelyRotate triggers near __Secure-1PSIDRTS expiry or after >9m idle", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gem-rot-test-"));
+  const origHome = process.env.GEMINI_ASSISTANT_HOME;
+  process.env.GEMINI_ASSISTANT_HOME = tmpDir;
+  try {
+    const store = new CookieStore(
+      path.join(tmpDir, "cookies.json"),
+      path.join(tmpDir, "master.key"),
+    );
+    assert.equal(shouldProactivelyRotate(store), false);
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    store.upsertMany([
+      { name: "__Secure-1PSID", value: "psid_val", domain: "google.com", path: "/", secure: true },
+      { name: "SAPISID", value: "sapi_val", domain: "google.com", path: "/", secure: true },
+      {
+        name: "__Secure-1PSIDRTS",
+        value: "rts_val",
+        domain: "google.com",
+        path: "/",
+        secure: true,
+        expires: nowSec + 600,
+      },
+    ]);
+    store.save();
+
+    assert.equal(shouldProactivelyRotate(store, nowSec * 1000), false);
+    assert.equal(shouldProactivelyRotate(store, (nowSec + 550) * 1000), true);
+  } finally {
+    if (origHome === undefined) delete process.env.GEMINI_ASSISTANT_HOME;
+    else process.env.GEMINI_ASSISTANT_HOME = origHome;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("refreshCookiesWithBrowserProfile returns null cleanly when no profile exists or disabled", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gem-prof-test-"));
+  const origHome = process.env.GEMINI_ASSISTANT_HOME;
+  const origNoRefresh = process.env.GEMINI_NO_BROWSER_REFRESH;
+  process.env.GEMINI_ASSISTANT_HOME = tmpDir;
+  try {
+    assert.equal(await refreshCookiesWithBrowserProfile(), null);
+    process.env.GEMINI_NO_BROWSER_REFRESH = "1";
+    assert.equal(await refreshCookiesWithBrowserProfile(), null);
+  } finally {
+    if (origHome === undefined) delete process.env.GEMINI_ASSISTANT_HOME;
+    else process.env.GEMINI_ASSISTANT_HOME = origHome;
+    if (origNoRefresh === undefined) delete process.env.GEMINI_NO_BROWSER_REFRESH;
+    else process.env.GEMINI_NO_BROWSER_REFRESH = origNoRefresh;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

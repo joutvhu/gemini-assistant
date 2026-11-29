@@ -312,6 +312,34 @@ export class CookieStore {
     return true;
   }
 
+  async upsertManyLocked(incoming: StoredCookie[]): Promise<void> {
+    if (incoming.length === 0) return;
+    await withFileLock("cookies-file", async () => {
+      this.reload();
+      this.upsertMany(incoming);
+      this.save();
+    });
+  }
+
+  getFileMtimeMs(): number {
+    this.load();
+    return this.loadedMtimeMs;
+  }
+
+  getCookieEntry(
+    name: string,
+    domainSuffix = "google.com",
+  ): StoredCookie | undefined {
+    this.load();
+    const now = Math.floor(Date.now() / 1000);
+    return this.cookies.find(
+      (c) =>
+        c.name === name &&
+        domainMatches(c.domain, domainSuffix) &&
+        (c.expires === undefined || c.expires <= 0 || c.expires > now),
+    );
+  }
+
   getMatchingCookies(requestUrl: string): StoredCookie[] {
     this.load();
     const url = new URL(requestUrl);
