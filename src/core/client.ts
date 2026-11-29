@@ -76,6 +76,32 @@ import { BrowserHttpClient } from "./transport/http-client.js";
 
 const CACHE_TTL_MS = 15 * 60 * 1000;
 
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (!signal) {
+    return new Promise((r) => setTimeout(r, ms));
+  }
+  if (signal.aborted) {
+    return Promise.reject(signal.reason ?? new Error("Aborted"));
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason ?? new Error("Aborted"));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+export function getPreferredDefaultModeAliasesForTool(tool?: string): string[] {
+  if (tool === "image") return ["fast"];
+  if (tool === "video" || tool === "deep_research") return ["pro", "thinking"];
+  return [];
+}
+
 function inferMediaExtension(item: GeneratedMedia): string {
   if (item.filename) {
     const ext = path.extname(item.filename).toLowerCase();
@@ -101,6 +127,12 @@ export interface MergedSessionItem {
   source: "remote" | "local" | "both";
 }
 
+export interface AskProgressEvent {
+  stage: "bootstrap" | "upload" | "generating" | "polling" | "downloading";
+  message: string;
+  elapsedMs: number;
+}
+
 export interface AskOptions {
   prompt: string;
   session?: string; // conversationId or local alias; omit for a new session
@@ -120,6 +152,8 @@ export interface AskOptions {
   upscale2x?: boolean;
   removeWatermark?: boolean;
   timeoutMs?: number;
+  signal?: AbortSignal;
+  onProgress?: (event: AskProgressEvent) => void;
 }
 
 export interface GenerateImageOptions {
@@ -742,6 +776,24 @@ export class GeminiAssistantClient {
   }
 
   async ask(options: AskOptions): Promise<AskResponse> {
+    const startedAt = Date.now();
+    const emitProgress = (
+      stage: AskProgressEvent["stage"],
+      message: string,
+    ) => {
+      options.onProgress?.({
+        stage,
+        message,
+        elapsedMs: Date.now() - startedAt,
+      });
+    };
+
+    if (options.signal?.aborted) {
+      throw options.signal.reason ?? new Error("Request aborted.");
+    }
+
+    emitProgress("bootstrap", "Resolving Gemini session and mode...");
+
     const existingLocal = options.session
       ? this.localSessions.get(options.session)
       : undefined;
@@ -772,14 +824,19 @@ export class GeminiAssistantClient {
     }
 
     let effectiveModeInput = options.mode ?? inheritedModeId;
-    if (!effectiveModeInput && isNewSession && options.tool === "image") {
-      try {
-        const fast = await this.resolveMode("fast");
-        if (fast.detail?.unlocked !== false) {
-          effectiveModeInput = fast.id;
+    if (!effectiveModeInput && isNewSession && options.tool) {
+      for (const candidateAlias of getPreferredDefaultModeAliasesForTool(
+        options.tool,
+      )) {
+        try {
+          const candidate = await this.resolveMode(candidateAlias);
+          if (candidate.detail?.unlocked !== false) {
+            effectiveModeInput = candidate.id;
+            break;
+          }
+        } catch {
+          // Try next fallback alias or default mode resolution
         }
-      } catch {
-        // Fall back to default mode resolution
       }
     }
 
@@ -833,6 +890,10 @@ export class GeminiAssistantClient {
 
     const uploadedAttachments: UploadedAttachment[] = [];
     if (options.files && options.files.length > 0) {
+      emitProgress(
+        "upload",
+        `Uploading ${options.files.length} attachment(s)...`,
+      );
       await this.withAutoRecovery(
         async (wiz) => {
           uploadedAttachments.length = 0;
@@ -843,6 +904,13 @@ export class GeminiAssistantClient {
         { idempotent: false },
       );
     }
+
+    emitProgress(
+      "generating",
+      resolvedTool
+        ? `Running Gemini (${resolvedMode.name ?? resolvedMode.id}) with tool "${resolvedTool.name}"...`
+        : `Running Gemini (${resolvedMode.name ?? resolvedMode.id})...`,
+    );
 
     let usedWiz: WizBootstrapData | null = null;
     const result: ProcessSessionResult = await this.withAutoRecovery(
@@ -867,6 +935,7 @@ export class GeminiAssistantClient {
             choiceId: parentChoiceId,
             locale: wiz.locale,
             timeoutMs: options.timeoutMs,
+            signal: options.signal,
           },
           protocol,
         );
@@ -886,11 +955,20 @@ export class GeminiAssistantClient {
       const deadline = Date.now() + (options.timeoutMs ?? 420_000);
       let delayMs = 3_000;
       let consecutiveErrors = 0;
+      let pollCount = 0;
 
       while (Date.now() < deadline) {
+        if (options.signal?.aborted) {
+          throw options.signal.reason ?? new Error("Request aborted.");
+        }
         const remaining = deadline - Date.now();
         if (remaining <= 0) break;
-        await new Promise((r) => setTimeout(r, Math.min(delayMs, remaining)));
+        pollCount += 1;
+        emitProgress(
+          "polling",
+          `Waiting for async ${finalPendingTask?.type ?? "generation"} job (poll #${pollCount})...`,
+        );
+        await sleepWithAbort(Math.min(delayMs, remaining), options.signal);
         delayMs = Math.min(Math.round(delayMs * 1.4), 10_000);
 
         try {
@@ -1018,6 +1096,7 @@ export class GeminiAssistantClient {
 
     let finalMedia = result.media;
     if (options.saveMedia && finalMedia && finalMedia.length > 0) {
+      emitProgress("downloading", "Downloading generated media...");
       if (finalMedia.some((m) => !m.downloadUrl)) {
         const enriched = await this.getSession(finalConversationId, { limit: 2 })
           .then((h) =>
@@ -1071,6 +1150,7 @@ export class GeminiAssistantClient {
         const dl = await downloadGeminiMedia(this.http, candidateUrls, destPath, {
           mimeTypeHint: item.mimeType,
           timeoutMs: options.timeoutMs,
+          signal: options.signal,
         });
         savedMedia.push({
           ...item,

@@ -24,6 +24,7 @@ import {
   findField,
   GeminiAssistantClient,
   GeminiRpcError,
+  getPreferredDefaultModeAliasesForTool,
   getSchemaOverridesPath,
   getSessionsStorePath,
   LocalSessionStore,
@@ -41,6 +42,7 @@ import {
   resolveWizBootstrapFields,
   SchemaRegistry,
   shouldProactivelyRotate,
+  stripMediaAndImagePlaceholders,
 } from "../dist/index.js";
 
 test("protobuf roundtrip for ProcessSession payloads and headers", () => {
@@ -1090,5 +1092,39 @@ test("parseStreamGenerateResponse and parseListConversationTurnsResponse extract
   assert.equal(parsedTurns.turns[0].responseText, "Here is your webpage.\n\nEnjoy!");
   assert.equal(parsedTurns.turns[0].artifacts?.length, 1);
   assert.equal(parsedTurns.turns[0].artifacts?.[0].content, htmlBody);
+});
+
+test("stripMediaAndImagePlaceholders removes lmdx_content URLs and markdown links", () => {
+  const bare =
+    "Summary text.\n\nhttp://googleusercontent.com/lmdx_content/sCtGXanRgCiYEJqZyfFZJT";
+  assert.equal(stripMediaAndImagePlaceholders(bare, [], [], []), "Summary text.");
+
+  const md =
+    "Guide:\n\n[view](http://googleusercontent.com/lmdx_content/abc123)\n\nEnd.";
+  assert.equal(stripMediaAndImagePlaceholders(md, [], [], []), "Guide:\n\nEnd.");
+});
+
+test("getPreferredDefaultModeAliasesForTool and ask AbortSignal behave as expected", async () => {
+  assert.deepEqual(getPreferredDefaultModeAliasesForTool("image"), ["fast"]);
+  assert.deepEqual(getPreferredDefaultModeAliasesForTool("video"), ["pro", "thinking"]);
+  assert.deepEqual(getPreferredDefaultModeAliasesForTool("deep_research"), ["pro", "thinking"]);
+  assert.deepEqual(getPreferredDefaultModeAliasesForTool("music"), []);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gem-abort-test-"));
+  const origHome = process.env.GEMINI_ASSISTANT_HOME;
+  process.env.GEMINI_ASSISTANT_HOME = tmpDir;
+  try {
+    const client = new GeminiAssistantClient(0);
+    const ac = new AbortController();
+    ac.abort(new Error("User cancelled"));
+    await assert.rejects(
+      () => client.ask({ prompt: "hello", signal: ac.signal }),
+      /User cancelled/,
+    );
+  } finally {
+    if (origHome === undefined) delete process.env.GEMINI_ASSISTANT_HOME;
+    else process.env.GEMINI_ASSISTANT_HOME = origHome;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 

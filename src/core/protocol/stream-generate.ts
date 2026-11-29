@@ -44,6 +44,7 @@ export interface StreamGenerateRequest {
   timezone?: string;
   deviceUuid?: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 export function buildStreamGenerateInnerReq(
@@ -455,6 +456,7 @@ export async function runStreamGenerateTurn(
     },
     body: form.toString(),
     timeoutMs,
+    signal: req.signal,
   });
 
   if (res.status === 401 || res.status === 403) {

@@ -220,7 +220,7 @@ export function createGeminiMcpServer(accountIndex = 0): McpServer {
     {
       title: "Chat or Generate with Gemini",
       description:
-        "Unified Gemini Web conversation and generation tool. Omit `session` to start a new conversation, or pass `session` (conversationId c_... or local alias) to continue or refine an existing thread. Supports switching unlocked modes (auto, fast, thinking, pro, or raw modeId), selecting `thinkingLevel`, attaching local `files`, and invoking `tool`: search, canvas, image (defaults to fast mode on new sessions, upgrades 2x, auto-downloads PNG and removes watermark), music (auto-downloads MP3), video (polls async job and auto-downloads MP4), deep_research, or guided_learning.",
+        "Unified Gemini Web conversation and generation tool. Omit `session` to start a new conversation, or pass `session` (conversationId c_... or local alias) to continue or refine an existing thread. Supports switching unlocked modes (auto, fast, thinking, pro, or raw modeId), selecting `thinkingLevel`, attaching local `files`, and invoking `tool`: search, canvas, image (defaults to fast mode on new sessions, upgrades 2x, auto-downloads PNG and removes watermark), music (generates synchronously in ~50-90s and auto-downloads MP3), video (defaults to pro mode on new sessions, polls async job and auto-downloads MP4), deep_research (defaults to pro mode on new sessions), or guided_learning.",
       inputSchema: {
         prompt: z
           .string()
@@ -312,25 +312,58 @@ export function createGeminiMcpServer(accountIndex = 0): McpServer {
         openWorldHint: true,
       },
     },
-    async ({
-      prompt,
-      session,
-      mode,
-      thinkingLevel,
-      tool,
-      files,
-      alias,
-      systemInstruction,
-      includeThoughts,
-      saveMedia,
-      includeVisualizerVideo,
-      wait,
-      outputDir,
-      outputPath,
-      upscale2x,
-      removeWatermark,
-      timeoutMs,
-    }) => {
+    async (
+      {
+        prompt,
+        session,
+        mode,
+        thinkingLevel,
+        tool,
+        files,
+        alias,
+        systemInstruction,
+        includeThoughts,
+        saveMedia,
+        includeVisualizerVideo,
+        wait,
+        outputDir,
+        outputPath,
+        upscale2x,
+        removeWatermark,
+        timeoutMs,
+      },
+      extra,
+    ) => {
+      const progressToken = extra?._meta?.progressToken;
+      let progressStep = 0;
+      let lastStageMessage = tool
+        ? `Running Gemini with tool "${tool}"...`
+        : "Running Gemini...";
+      const sendProgress = (message: string) => {
+        if (progressToken === undefined) return;
+        progressStep += 1;
+        void extra
+          .sendNotification({
+            method: "notifications/progress",
+            params: {
+              progressToken,
+              progress: progressStep,
+              message,
+            },
+          })
+          .catch(() => {});
+      };
+
+      let heartbeat: NodeJS.Timeout | undefined;
+      if (progressToken !== undefined) {
+        const startedAt = Date.now();
+        heartbeat = setInterval(() => {
+          const elapsedSec = Math.round((Date.now() - startedAt) / 1000);
+          sendProgress(`${lastStageMessage} (${elapsedSec}s elapsed)`);
+        }, 10_000);
+        if (typeof heartbeat.unref === "function") heartbeat.unref();
+      }
+
       try {
         const shouldSave = saveMedia ?? true;
         const result = await client.ask({
@@ -352,10 +385,17 @@ export function createGeminiMcpServer(accountIndex = 0): McpServer {
           upscale2x,
           removeWatermark,
           timeoutMs,
+          signal: extra?.signal,
+          onProgress: (ev) => {
+            lastStageMessage = ev.message;
+            sendProgress(ev.message);
+          },
         });
         return toJsonResult(formatMcpAskResponse(result));
       } catch (err) {
         return toToolError(err);
+      } finally {
+        if (heartbeat) clearInterval(heartbeat);
       }
     },
   );

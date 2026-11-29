@@ -18,6 +18,7 @@ export interface HttpRequestOptions {
   body?: string | Uint8Array;
   redirect?: "follow" | "manual";
   timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 export class BrowserHttpClient {
@@ -80,9 +81,21 @@ export class BrowserHttpClient {
     }
 
     const controller = new AbortController();
+    const externalSignal = options.signal;
+    if (externalSignal?.aborted) {
+      controller.abort(externalSignal.reason);
+    }
+    const onExternalAbort = () => controller.abort(externalSignal?.reason);
+    externalSignal?.addEventListener("abort", onExternalAbort, { once: true });
+
     const timeoutMs = options.timeoutMs ?? 120_000;
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     if (typeof timer.unref === "function") timer.unref();
+
+    const cleanupTimersAndListeners = () => {
+      clearTimeout(timer);
+      externalSignal?.removeEventListener("abort", onExternalAbort);
+    };
 
     try {
       const res = this.impit
@@ -119,22 +132,22 @@ export class BrowserHttpClient {
           try {
             return await res.text();
           } finally {
-            clearTimeout(timer);
+            cleanupTimersAndListeners();
           }
         },
         bytes: async () => {
           try {
             return new Uint8Array(await res.arrayBuffer());
           } finally {
-            clearTimeout(timer);
+            cleanupTimersAndListeners();
           }
         },
         dispose: () => {
-          clearTimeout(timer);
+          cleanupTimersAndListeners();
         },
       };
     } catch (err) {
-      clearTimeout(timer);
+      cleanupTimersAndListeners();
       throw err;
     }
   }

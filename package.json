@@ -1,6 +1,6 @@
 {
   "name": "gemini-assistant",
-  "version": "0.2.8",
+  "version": "0.2.9",
   "description": "Browser-free CLI and MCP server for Google Gemini Web: multi-turn chat, deep research, sessions, and image/music/video generation.",
   "type": "module",
   "main": "dist/index.js",

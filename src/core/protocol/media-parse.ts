@@ -498,5 +498,14 @@ export function stripMediaAndImagePlaceholders(
         "",
       );
   }
+  out = out
+    .replace(
+      /!?\[[^\]]*\]\(https?:\/\/googleusercontent\.com\/lmdx_content\/[^\s)\]"'<>]+\)/gi,
+      "",
+    )
+    .replace(
+      /https?:\/\/googleusercontent\.com\/lmdx_content\/[^\s)\]"'<>]+/gi,
+      "",
+    );
   return out.replace(/\n{3,}/g, "\n\n").trim();
 }

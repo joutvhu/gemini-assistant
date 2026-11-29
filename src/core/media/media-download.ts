@@ -40,7 +40,7 @@ function inferFallbackMime(url: string, outputPath: string): string {
 async function fetchMediaBytesWithRedirects(
   http: BrowserHttpClient,
   rawUrl: string,
-  options: { timeoutMs: number; maxHops: number },
+  options: { timeoutMs: number; maxHops: number; signal?: AbortSignal },
 ): Promise<{ bytes: Uint8Array; mimeType: string }> {
   let currentUrl = prepareGeminiMediaDownloadUrl(rawUrl);
 
@@ -54,6 +54,7 @@ async function fetchMediaBytesWithRedirects(
       },
       redirect: "manual",
       timeoutMs: options.timeoutMs,
+      signal: options.signal,
     });
 
     if (res.status >= 300 && res.status < 400) {
@@ -112,6 +113,7 @@ export async function downloadGeminiMedia(
     timeoutMs?: number;
     maxHops?: number;
     mimeTypeHint?: string;
+    signal?: AbortSignal;
   } = {},
 ): Promise<MediaDownloadResult> {
   const resolvedOut = path.resolve(outputPath);
@@ -137,7 +139,7 @@ export async function downloadGeminiMedia(
       const { bytes, mimeType } = await fetchMediaBytesWithRedirects(
         http,
         candidate,
-        { timeoutMs, maxHops },
+        { timeoutMs, maxHops, signal: options.signal },
       );
       await mkdir(path.dirname(resolvedOut), { recursive: true });
       await writeFile(resolvedOut, bytes);
