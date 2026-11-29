@@ -130,13 +130,26 @@ test("MCP stdio server lists all 7 tools and exits cleanly on stdin close", asyn
         JSON.parse(l) as {
           id?: number;
           result?: {
-            serverInfo?: { name?: string; version?: string };
+            serverInfo?: {
+              name?: string;
+              title?: string;
+              version?: string;
+              description?: string;
+            };
+            instructions?: string;
             tools?: Array<{ name: string }>;
           };
         },
     );
   const initResp = lines.find((l) => l.id === 1);
   assert.equal(initResp?.result?.serverInfo?.version, pkg.version);
+  assert.equal(initResp?.result?.serverInfo?.title, "Gemini Assistant");
+  assert.ok(
+    initResp?.result?.serverInfo?.description?.includes("Google Gemini Web"),
+  );
+  assert.ok(
+    initResp?.result?.instructions?.includes("gemini_capabilities"),
+  );
   const listResp = lines.find((l) => l.id === 2);
   const toolNames = listResp?.result?.tools?.map((t) => t.name) ?? [];
   assert.equal(toolNames.length, 7);

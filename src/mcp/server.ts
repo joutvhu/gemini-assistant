@@ -36,10 +36,19 @@ function toJsonResult(data: Record<string, unknown>) {
 export function createGeminiMcpServer(accountIndex = 0): McpServer {
   const client = new GeminiAssistantClient(accountIndex);
 
-  const server = new McpServer({
-    name: "gemini-assistant",
-    version: getPackageVersion(),
-  });
+  const server = new McpServer(
+    {
+      name: "gemini-assistant",
+      title: "Gemini Assistant",
+      version: getPackageVersion(),
+      description:
+        "MCP server integrating Google Gemini Web for multi-turn chat, reasoning, deep research, session management, and image/music/video generation with automatic local download and watermark cleanup.",
+    },
+    {
+      instructions:
+        "Use `gemini_capabilities` before passing an explicit `mode` or `thinkingLevel` (locked tiers throw an error). Pass `session` (conversationId or alias) to `gemini_chat` to continue threads or refine previously generated images instead of re-uploading them via `files`. Generated images, music, and videos are saved locally and PNG watermarks are removed automatically unless `saveMedia: false`. For pre-existing local PNGs, use CLI `gemini-assistant watermark <inputPath>`.",
+    },
+  );
 
   server.registerTool(
     "gemini_status",
@@ -213,7 +222,12 @@ export function createGeminiMcpServer(accountIndex = 0): McpServer {
       description:
         "Unified Gemini Web conversation and generation tool. Omit `session` to start a new conversation, or pass `session` (conversationId c_... or local alias) to continue or refine an existing thread. Supports switching unlocked modes (auto, fast, thinking, pro, or raw modeId), selecting `thinkingLevel`, attaching local `files`, and invoking `tool`: search, canvas, image (defaults to fast mode on new sessions, upgrades 2x, auto-downloads PNG and removes watermark), music (auto-downloads MP3), video (polls async job and auto-downloads MP4), deep_research, or guided_learning.",
       inputSchema: {
-        prompt: z.string().min(1).describe("Prompt, question, or generation instruction for Gemini"),
+        prompt: z
+          .string()
+          .min(1)
+          .describe(
+            "Prompt, question, or generation instruction; include URLs/YouTube links or aspect ratios (e.g. '16:9', '9:16') directly here",
+          ),
         session: z
           .string()
           .optional()

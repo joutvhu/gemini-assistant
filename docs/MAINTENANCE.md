@@ -26,6 +26,7 @@ GeminiAssistantClient (`src/core/client.ts`)
   │     └── Reads latest `%LOCALAPPDATA%\Google\Gemini\app-*\resources\app.asar` (`package.json`)
   ├── Media & Watermark Cleanup (`src/core/media/`):
   │     ├── image-download.ts — `=s0` & `?alr=yes` manual-redirect CDN downloader
+  │     ├── media-download.ts — Audio/video downloader (prefers `contribution.usercontent.google.com/download`)
   │     └── watermark.ts     — Pure-TS `pngjs` self-calibrating reverse alpha-blending (auto-invoked on download)
   └── Protocol Layer (`src/core/protocol/`):
         ├── wiz-bootstrap.ts — `GET /app` -> `window.WIZ_global_data` + JS bundle URLs
@@ -33,8 +34,9 @@ GeminiAssistantClient (`src/core/client.ts`)
         ├── batchexecute.ts  — `GetUserStatus`, `ListConversations`, `ListConversationTurns`,
         │                      `SearchConversations`, `UpdateConversation`, `DeleteConversation`,
         │                      `CheckGxuBudget`, `CheckModeFeatureQuota`, `DownloadGeneratedImage` (`c8o8Fe`)
+        ├── media-parse.ts   — Parses `cand[12]` images (`"8"`/`[7][0]`), music (`"87"`), video (`"60"`), and pending tasks
         ├── upload.ts        — Scotty resumable attachment upload (`push.clients6.google.com/upload/`)
-        ├── stream-generate.ts — Active Pure-HTTP chat/tool/thinking/image turn execution
+        ├── stream-generate.ts — Active Pure-HTTP chat/tool/thinking/image/music/video turn execution
         └── process-session.ts — WebChannel + Protobuf codec (requires BotGuard `f4`; reference/fallback)
 ```
 
@@ -52,7 +54,7 @@ Override location with `GEMINI_ASSISTANT_HOME`.
 | `master.key` | 32-byte AES key protected via Windows DPAPI `CurrentUser` (`raw` fallback with `0600` on non-Windows). |
 | `cookies.enc.json` | AES-256-GCM encrypted cookie jar (`__Secure-1PSID`, `__Secure-1PSIDTS`, `SAPISID`, etc.). |
 | `schema-cache.json` | Cached `GeminiSchema` (`buildLabel`, `rpcids`, `enums`, `protocol` field maps, `waaApiKey`). |
-| `sessions.json` | Local alias -> `conversationId` (`c_...`), `lastResponseId`, `lastChoiceId`, `lastModeId`, `turnCount`. |
+| `sessions.json` (`sessions.u<index>.json`) | Per-account local alias -> `conversationId` (`c_...`), `lastResponseId`, `lastChoiceId`, `lastModeId`, `turnCount`. |
 | `browser-profile/` | Isolated Chromium user-data-dir for two-phase `auth login`. |
 | `locks/` | Advisory lock files for concurrent agent invocations. |
 
@@ -110,7 +112,12 @@ Override location with `GEMINI_ASSISTANT_HOME`.
 - **`c8o8Fe` (`DownloadGeneratedImage`) 2x upscale**: Requires passing the exact placeholder URL from the response (`http://googleusercontent.com/image_generation_content/...`), `token`, `conversationId`, `responseId`, and `choiceId`; hardcoding `/0` triggers `BardErrorInfo` `1003`.
 - **In-band `BardErrorInfo`**: In `wrb.fr` error frames (`entry[5]` or `root[5]`), `errArr[0]` is the gRPC code (e.g. `3`), while the actual Bard error code (`1003`, `1037`, `9`, `13`, `1052`) is nested at `errArr[2][0][1][0]`.
 - **`gg-dl` download (`src/core/media/image-download.ts`)**: `impit` with `redirect: "follow"` fails with HTTP 403 across `lh3.googleusercontent.com/gg-dl` -> `work.fife.usercontent.google.com/rd-gg-dl` -> `lh3.googleusercontent.com/rd-gg-dl`; `downloadGeminiImage` uses `redirect: "manual"`, forces `=s0` for native full resolution (avoiding 512px thumbnails), appends `?alr=yes`, and handles `text/plain` redirect URLs.
-- **Watermark removal (`src/core/media/watermark.ts`)**: Pure-TS `pngjs` self-calibrating reverse alpha-blending automatically runs on downloaded PNGs (`48px` at margins `[96, 32]` for 1x, `96px` at margins `[192, 64]` for `c8o8Fe` 2x, with ghost-reversion self-check).
+- **Watermark removal (`src/core/media/watermark.ts`)**: Pure-TS `pngjs` self-calibrating reverse alpha-blending automatically runs on downloaded PNGs (`48px` at margins `[96, 32]` for 1x, `96px` at margins `[192, 64]` for `c8o8Fe` 2x, or auto-checks both when `upscaled2x` is unknown, with ghost-reversion self-check).
+
+### H. Music & Video Generation, Async Polling & Media Downloads (`src/core/protocol/media-parse.ts`, `src/core/media/media-download.ts`)
+- **Music (`cand[12][0]["87"]`)**: Returns both an `.mp3` audio tuple and a `.mp4` visualizer tuple inside `media[]` (never in `images[]`). `media-parse.ts` keeps audio/video CDN URLs (`=m140`, `=mm,...`) out of `extractImagesFromCand12`. By default `client.ask()` downloads only the `.mp3` unless `includeVisualizerVideo: true`.
+- **Video (`cand[12][0]["60"]` & `root[2]`)**: `StreamGenerate` returns immediately with an async `pendingTask` (`root[2]` / `respBlock[4]`, e.g. `video_generation`, `statusCode: 1`). When `wait !== false`, `client.ask()` polls `ListConversationTurns` (`hNvQHb`) with exponential backoff until `media[]` arrives or `statusCode === 4`.
+- **Media downloads (`downloadGeminiMedia`)**: Prefers direct `contribution.usercontent.google.com/download` URLs first, leaves `=m140` intact, appends `?alr=yes` on `/gg-dl/` / `/rd-gg-dl/` / `/gg/` CDN paths, and follows redirects manually while rejecting HTML error pages.
 
 ---
 
@@ -121,6 +128,7 @@ Override location with `GEMINI_ASSISTANT_HOME`.
 | `Missing SNlM0e` / `AuthRequiredError` after valid login | Cookies expired, `RotateCookies` + `browser-profile/` refresh failed, or `Cookie` header stripped by HTTP client | `wiz-bootstrap.ts`, `rotate.ts`, `cdp-browser.ts`, `http-client.ts` |
 | `ProtocolDriftError: No wrb.fr frame` or RPC `errorCode` (`1003`/`1037`/`1052`) | Google changed an `rpcid`, quota exceeded (`1037`), invalid placeholder/token (`1003`), or bundle keys outside `SchemaSync` | `schema-sync.ts`, `batchexecute.ts`, `stream-generate.ts` |
 | Image saved as 512px thumbnail or download returns HTTP 403 / HTML | Missing `=s0` / `?alr=yes`, `redirect: "manual"` broken, or `c8o8Fe` payload/placeholder shifted | `image-download.ts`, `batchexecute.ts`, `stream-generate.ts` |
+| Music/video missing `media[]`, polling hangs, or MP3/MP4 download fails | `cand[12][0]["87"]`/`"60"` or `root[2]`/`respBlock[4]` shape changed, or `contribution.usercontent.google.com` redirect failed | `media-parse.ts`, `media-download.ts`, `client.ts` |
 | Watermark not removed or ghost artifact on PNG | Anchor margin/size shifted or `upscaled2x` hint mismatch | `watermark.ts`, `image-download.ts` |
 | `modes` / `capabilities` missing modes, wrong lock status, or wrong `thinkingLevels` | `GetUserStatus` field indices or `policyRoot` tuple shifted | `schema-sync.ts`, `batchexecute.ts` |
 | `ask` fails with `ProtocolDriftError` / HTTP 400 or missing `thoughts`/`images` | `StreamGenerate` `innerReq` / response indices shifted, or `ext-525001261` field map drifted | `schema-sync.ts`, `stream-generate.ts`, `process-session.ts` |
