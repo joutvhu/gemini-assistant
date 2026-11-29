@@ -294,6 +294,32 @@ export function createGeminiMcpServer(accountIndex = 0): McpServer {
           .boolean()
           .optional()
           .describe("Include reasoning/thoughts field when available"),
+        saveImages: z
+          .boolean()
+          .optional()
+          .describe("Download generated images locally (with 2x upscale and watermark removal by default)"),
+        outputDir: z
+          .string()
+          .optional()
+          .describe("Directory to save downloaded images when saveImages is true"),
+        outputPath: z
+          .string()
+          .optional()
+          .describe("Explicit file path for a downloaded image when saveImages is true"),
+        upscale2x: z
+          .boolean()
+          .optional()
+          .describe("Attempt c8o8Fe 2x upscale when saving images (default true)"),
+        removeWatermark: z
+          .boolean()
+          .optional()
+          .describe("Remove the Gemini sparkle watermark on saved PNGs (default true)"),
+        timeoutMs: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe("Override stream timeout in milliseconds"),
       },
       annotations: {
         readOnlyHint: false,
@@ -312,6 +338,12 @@ export function createGeminiMcpServer(accountIndex = 0): McpServer {
       alias,
       systemInstruction,
       includeThoughts,
+      saveImages,
+      outputDir,
+      outputPath,
+      upscale2x,
+      removeWatermark,
+      timeoutMs,
     }) => {
       try {
         const result = await client.ask({
@@ -324,8 +356,117 @@ export function createGeminiMcpServer(accountIndex = 0): McpServer {
           alias,
           systemInstruction,
           includeThoughts,
+          saveImages,
+          outputDir,
+          outputPath,
+          upscale2x,
+          removeWatermark,
+          timeoutMs,
         });
         return toJsonResult(formatMcpAskResponse(result));
+      } catch (err) {
+        return toToolError(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    "gemini_generate_image",
+    {
+      title: "Generate or Edit Image with Gemini",
+      description:
+        "Generate or edit images using Gemini Web, automatically upgrade to 2x resolution via c8o8Fe when available, download full-resolution PNGs to disk, and remove the Gemini sparkle watermark by default. To refine a previously generated image, pass its `session` (conversationId or alias) rather than re-uploading the output PNG.",
+      inputSchema: {
+        prompt: z
+          .string()
+          .min(1)
+          .describe("Natural-language image prompt or editing instruction"),
+        files: z
+          .array(z.string().min(1))
+          .optional()
+          .describe("Optional local reference image paths for editing/img2img"),
+        session: z
+          .string()
+          .optional()
+          .describe("Existing conversationId (c_...) or local alias to continue refining"),
+        mode: z
+          .string()
+          .optional()
+          .describe("Optional mode alias or ID (defaults to fast for new image sessions)"),
+        alias: z
+          .string()
+          .optional()
+          .describe("Optional local alias for this session"),
+        outputPath: z
+          .string()
+          .optional()
+          .describe("Optional explicit output file path for the saved PNG"),
+        outputDir: z
+          .string()
+          .optional()
+          .describe("Optional output directory (defaults to ~/Pictures/gemini or GEMINI_IMAGES_DIR)"),
+        upscale2x: z
+          .boolean()
+          .optional()
+          .describe("Attempt c8o8Fe 2x full-resolution upscale (default true)"),
+        removeWatermark: z
+          .boolean()
+          .optional()
+          .describe("Remove the Gemini sparkle watermark via reverse alpha-blending (default true)"),
+        timeoutMs: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe("Override stream timeout in milliseconds (default 420000 for image tool)"),
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    async (args) => {
+      try {
+        const result = await client.generateImage(args);
+        return toJsonResult(formatMcpAskResponse(result));
+      } catch (err) {
+        return toToolError(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    "gemini_remove_watermark",
+    {
+      title: "Detect or Remove Gemini Watermark",
+      description:
+        "Detect or remove the Gemini sparkle watermark from a local PNG file using self-calibrating reverse alpha-blending with ghosting self-check.",
+      inputSchema: {
+        inputPath: z.string().min(1).describe("Path to the source PNG file"),
+        outputPath: z
+          .string()
+          .optional()
+          .describe("Optional destination PNG path (defaults to overwriting inputPath)"),
+        detectOnly: z
+          .boolean()
+          .optional()
+          .describe("Only detect watermark presence and opacity without modifying the file"),
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ inputPath, outputPath, detectOnly }) => {
+      try {
+        const res = detectOnly
+          ? await client.detectWatermark(inputPath)
+          : await client.removeWatermark(inputPath, outputPath);
+        return toJsonResult(res as unknown as Record<string, unknown>);
       } catch (err) {
         return toToolError(err);
       }
@@ -419,6 +560,19 @@ export function createGeminiMcpServer(accountIndex = 0): McpServer {
 
 export async function startMcpStdioServer(accountIndex = 0): Promise<void> {
   const server = createGeminiMcpServer(accountIndex);
+
+  const shutdown = () => process.exit(0);
+  const ignoreEpipe = (err: NodeJS.ErrnoException) => {
+    if (err?.code === "EPIPE" || /EPIPE/i.test(err?.message || "")) {
+      process.exit(0);
+    }
+  };
+
+  process.stdin.on("end", shutdown);
+  process.stdin.on("close", shutdown);
+  process.stdout.on("error", ignoreEpipe);
+  process.stderr.on("error", ignoreEpipe);
+
   const transport = new StdioServerTransport();
   await server.connect(transport);
 }

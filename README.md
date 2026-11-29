@@ -9,9 +9,13 @@ TypeScript CLI and MCP (Model Context Protocol) server that exposes Gemini Web a
 - **Browser-Free HTTP + TLS Impersonation (`src/core/transport/http-client.ts`)**: Uses `impit` (`browser: "chrome"`) with cross-process file locking (`lock.ts`) and `accounts.google.com/RotateCookies` refresh (`rotate.ts`).
 - **Auto-Syncing Protocol Schema (`src/core/protocol/wiz-bootstrap.ts`, `schema-sync.ts`)**: Extracts `WIZ_global_data` (`SNlM0e`, `cfb2h`, `FdrFJe`, `d2zJAe`, `PI9WOb`) from `https://gemini.google.com/app` and caches `BardFrontendService` RPC IDs keyed by `cfb2h` build label, automatically re-syncing from the live `boq-gemini-web-uiserver` JS bundle when Google deploys updates.
 - **Multi-Mode & Session Continuity**:
-  - `otAQ7b` (`GetUserStatus`) dynamically fetches available modes (`auto`, `fast`, `thinking`, `pro`, or raw `modeId`).
-  - `v1/processSession` WebChannel + Base64 Protobuf handles new chats and continuing existing conversations (`conversationId`).
-  - `MaZiqc` / `hNvQHb` / `qNCTkf` / `MUAZcd` / `GzXR5e` handle listing, reading, searching, renaming, and deleting sessions, combined with a local alias store (`sessions.json`).
+  - `otAQ7b` (`GetUserStatus`) dynamically fetches available modes (`auto`, `fast`, `thinking`, `pro`, or raw `modeId`), lock states, thinking levels, and tool groups.
+  - `BardFrontendService.StreamGenerate` (`RxAFq`) handles Pure-HTTP chats, mode/thinking switching, tool triggers (`search`, `canvas`, `image`, `deep_research`, etc.), attachments (`upload.ts`), and continuing existing conversations (`conversationId`).
+  - `MaZiqc` / `hNvQHb` / `qNCTkf` / `MUAZcd` / `GzXR5e` (`BU8M4c`) handle listing, reading, searching, renaming, and deleting sessions, combined with a local alias store (`sessions.json`).
+
+## Documentation
+
+- [Maintenance, Protocol & Troubleshooting Guide](docs/MAINTENANCE.md) — covers internal invariants, `WIZ_global_data` / `SchemaSync` mechanics, REA inspection commands, and JS bundle search anchors when Gemini Web changes.
 
 ## Setup & Usage
 

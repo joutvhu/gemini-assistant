@@ -1,3 +1,4 @@
+import path from "node:path";
 import {
   loginWithBrowser,
   BrowserLoginOptions,
@@ -11,12 +12,21 @@ import { rotateGoogleCookies, RotateResult } from "./auth/rotate.js";
 import {
   DesktopProfileInfo,
   getDataDir,
+  getImagesDir,
   readInstalledDesktopProfile,
 } from "./config/paths.js";
+import { downloadGeminiImage } from "./media/image-download.js";
+import {
+  detectWatermark,
+  removeWatermark,
+  WatermarkDetectResult,
+  WatermarkRemoveResult,
+} from "./media/watermark.js";
 import {
   AccountToolGroup,
   ConversationTurn,
   deleteRemoteConversation,
+  fetch2xImageDownloadUrl,
   fetchAvailableModes,
   fetchGxuBudget,
   fetchModeFeatureQuota,
@@ -71,6 +81,25 @@ export interface AskOptions {
   systemInstruction?: string;
   alias?: string;
   includeThoughts?: boolean;
+  saveImages?: boolean;
+  outputDir?: string;
+  outputPath?: string;
+  upscale2x?: boolean;
+  removeWatermark?: boolean;
+  timeoutMs?: number;
+}
+
+export interface GenerateImageOptions {
+  prompt: string;
+  files?: string[];
+  session?: string;
+  mode?: string;
+  alias?: string;
+  outputDir?: string;
+  outputPath?: string;
+  upscale2x?: boolean;
+  removeWatermark?: boolean;
+  timeoutMs?: number;
 }
 
 export interface AskResponse {
@@ -169,14 +198,18 @@ export class GeminiAssistantClient {
     options: { idempotent?: boolean } = {},
   ): Promise<T> {
     const idempotent = options.idempotent ?? true;
-    let wiz = await this.ensureBootstrap();
     try {
+      const wiz = await this.ensureBootstrap();
       return await fn(wiz);
     } catch (err) {
       if (err instanceof AuthRequiredError) {
+        const summary = this.cookieStore.summarize();
+        if (!summary.hasPsid || !summary.hasSapisid) {
+          throw err;
+        }
         try {
           await rotateGoogleCookies(this.cookieStore, this.http);
-          wiz = await this.ensureBootstrap(true);
+          const wiz = await this.ensureBootstrap(true);
           return await fn(wiz);
         } catch (retryErr) {
           if (retryErr instanceof AuthRequiredError) throw retryErr;
@@ -189,7 +222,7 @@ export class GeminiAssistantClient {
         }
       }
       if (idempotent && err instanceof ProtocolDriftError) {
-        wiz = await this.ensureBootstrap(true);
+        const wiz = await this.ensureBootstrap(true);
         await this.schemaRegistry.syncForBootstrap(this.http, wiz, { force: true });
         return await fn(wiz);
       }
@@ -605,9 +638,11 @@ export class GeminiAssistantClient {
     }
 
     const protocol = this.schemaRegistry.getProtocol();
+    let usedWiz: WizBootstrapData | null = null;
     const result: ProcessSessionResult = await this.withAutoRecovery(
-      (wiz) =>
-        runStreamGenerateTurn(
+      (wiz) => {
+        usedWiz = wiz;
+        return runStreamGenerateTurn(
           this.http,
           this.cookieStore,
           wiz,
@@ -624,9 +659,11 @@ export class GeminiAssistantClient {
             responseId: parentResponseId,
             choiceId: parentChoiceId,
             locale: wiz.locale,
+            timeoutMs: options.timeoutMs,
           },
           protocol,
-        ),
+        );
+      },
       { idempotent: false },
     );
 
@@ -634,6 +671,79 @@ export class GeminiAssistantClient {
       result.conversationId || targetConversationId || "";
     if (!finalConversationId) {
       throw new Error("Server did not return a conversationId.");
+    }
+
+    let finalImages = result.images;
+    if (options.saveImages && finalImages && finalImages.length > 0) {
+      const stamp = new Date()
+        .toISOString()
+        .replace(/[-:T.Z]/g, "")
+        .slice(0, 14);
+      const savedImages: GeneratedImage[] = [];
+      const shouldUpscale = options.upscale2x !== false;
+      const shouldRemoveWm = options.removeWatermark !== false;
+      const outDir = path.resolve(options.outputDir ?? getImagesDir());
+
+      for (let i = 0; i < finalImages.length; i += 1) {
+        const img = finalImages[i]!;
+        let downloadUrl = img.url;
+        let upscaled2x = false;
+
+        if (
+          shouldUpscale &&
+          usedWiz &&
+          img.token &&
+          result.responseId &&
+          result.choiceId
+        ) {
+          const url2x = await fetch2xImageDownloadUrl(
+            this.http,
+            usedWiz,
+            this.schemaRegistry,
+            {
+              token: img.token,
+              prompt: options.prompt,
+              conversationId: finalConversationId,
+              responseId: result.responseId,
+              choiceId: result.choiceId,
+              placeholder: img.placeholder,
+              imageIndex: i,
+            },
+          ).catch(() => null);
+          if (url2x) {
+            downloadUrl = url2x;
+            upscaled2x = true;
+          }
+        }
+
+        const destPath =
+          options.outputPath && finalImages.length === 1
+            ? path.resolve(options.outputPath)
+            : options.outputPath
+              ? path.resolve(
+                  options.outputPath.replace(/(\.[^.]+)?$/, `_${i + 1}$1`),
+                )
+              : path.join(outDir, `gemini_${stamp}_${i + 1}.png`);
+
+        const dl = await downloadGeminiImage(this.http, downloadUrl, destPath, {
+          fullResolution: true,
+          removeWatermark: shouldRemoveWm,
+        });
+
+        savedImages.push({
+          ...img,
+          url: downloadUrl,
+          localPath: dl.localPath,
+          byteSize: dl.byteSize,
+          mimeType: dl.mimeType,
+          ...(dl.width !== undefined ? { width: dl.width } : {}),
+          ...(dl.height !== undefined ? { height: dl.height } : {}),
+          upscaled2x,
+          watermarkRemoved: dl.watermarkRemoved,
+          ...(dl.watermarkError ? { watermarkError: dl.watermarkError } : {}),
+        });
+      }
+      finalImages = savedImages;
     }
 
     const saved = await this.localSessions.recordTurn({
@@ -668,8 +778,47 @@ export class GeminiAssistantClient {
       answer: result.text,
       thoughts: options.includeThoughts ? result.thoughts : undefined,
       artifacts: result.artifacts,
-      ...(result.images ? { images: result.images } : {}),
+      ...(finalImages ? { images: finalImages } : {}),
       isNewSession,
     };
+  }
+
+  async generateImage(options: GenerateImageOptions): Promise<AskResponse> {
+    let defaultMode = options.mode;
+    if (!defaultMode && !options.session) {
+      try {
+        const fast = await this.resolveMode("fast");
+        if (fast.detail?.unlocked !== false) {
+          defaultMode = fast.id;
+        }
+      } catch {
+        // Fall back to default mode resolution inside ask()
+      }
+    }
+    return this.ask({
+      prompt: options.prompt,
+      files: options.files,
+      session: options.session,
+      mode: defaultMode,
+      tool: "image",
+      alias: options.alias,
+      saveImages: true,
+      outputDir: options.outputDir,
+      outputPath: options.outputPath,
+      upscale2x: options.upscale2x ?? true,
+      removeWatermark: options.removeWatermark ?? true,
+      timeoutMs: options.timeoutMs,
+    });
+  }
+
+  async detectWatermark(inputPath: string): Promise<WatermarkDetectResult> {
+    return detectWatermark(inputPath);
+  }
+
+  async removeWatermark(
+    inputPath: string,
+    outputPath?: string,
+  ): Promise<WatermarkRemoveResult> {
+    return removeWatermark(inputPath, outputPath ?? inputPath);
   }
 }

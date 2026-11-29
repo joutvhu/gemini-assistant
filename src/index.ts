@@ -10,6 +10,8 @@ export * from "./core/auth/rotate.js";
 export * from "./core/auth/sapisid.js";
 export * from "./core/client.js";
 export * from "./core/config/paths.js";
+export * from "./core/media/image-download.js";
+export * from "./core/media/watermark.js";
 export * from "./core/protocol/batchexecute.js";
 export * from "./core/protocol/process-session.js";
 export * from "./core/protocol/protobuf.js";

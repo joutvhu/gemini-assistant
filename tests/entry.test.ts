@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import path from "node:path";
 import test from "node:test";
 import {
@@ -18,6 +18,8 @@ test("src/index.ts exports library, CLI, and MCP entrypoints without side effect
   assert.ok(commandNames.includes("auth"));
   assert.ok(commandNames.includes("status"));
   assert.ok(commandNames.includes("ask"));
+  assert.ok(commandNames.includes("image"));
+  assert.ok(commandNames.includes("watermark"));
   assert.ok(commandNames.includes("chat"));
   assert.ok(commandNames.includes("mcp"));
 });
@@ -59,4 +61,60 @@ test("dist/index.js runs as unified CLI entrypoint", () => {
   assert.equal(res.status, 0);
   assert.match(res.stdout, /Usage: gemini-assistant/);
   assert.match(res.stdout, /\bmcp\b/);
+});
+
+test("MCP stdio server lists all 12 tools and exits cleanly on stdin close", async () => {
+  const entryPath = path.resolve("dist/index.js");
+  const child = spawn(process.execPath, [entryPath, "mcp"], {
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+
+  let stdout = "";
+  child.stdout.on("data", (chunk) => {
+    stdout += chunk.toString("utf8");
+  });
+
+  const initMsg = JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "initialize",
+    params: {
+      protocolVersion: "2024-11-05",
+      capabilities: {},
+      clientInfo: { name: "test", version: "1.0.0" },
+    },
+  });
+  const listMsg = JSON.stringify({
+    jsonrpc: "2.0",
+    id: 2,
+    method: "tools/list",
+    params: {},
+  });
+
+  child.stdin.write(`${initMsg}\n${listMsg}\n`);
+  await new Promise((r) => setTimeout(r, 400));
+  child.stdin.end();
+
+  const code = await new Promise<number | null>((resolve) => {
+    const timer = setTimeout(() => {
+      child.kill();
+      resolve(null);
+    }, 4000);
+    child.on("close", (c) => {
+      clearTimeout(timer);
+      resolve(c);
+    });
+  });
+
+  assert.equal(code, 0);
+  const lines = stdout
+    .trim()
+    .split(/\r?\n/)
+    .map((l) => JSON.parse(l) as { id?: number; result?: { tools?: Array<{ name: string }> } });
+  const listResp = lines.find((l) => l.id === 2);
+  const toolNames = listResp?.result?.tools?.map((t) => t.name) ?? [];
+  assert.equal(toolNames.length, 12);
+  assert.ok(toolNames.includes("gemini_ask"));
+  assert.ok(toolNames.includes("gemini_generate_image"));
+  assert.ok(toolNames.includes("gemini_remove_watermark"));
 });

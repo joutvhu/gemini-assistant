@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
+  buildDownloadGeneratedImagePayload,
   buildGoogleAuthorizationHeader,
   buildStreamGenerateInnerReq,
   CookieStore,
@@ -19,6 +20,7 @@ import {
   fieldAsString,
   fieldAsSubMessage,
   findField,
+  GeminiRpcError,
   LocalSessionStore,
   parseBatchExecuteResponse,
   parseCookieImport,
@@ -26,6 +28,7 @@ import {
   parseStreamGenerateResponse,
   parseUserStatusResponse,
   parseWizGlobalDataFromHtml,
+  prepareGeminiImageDownloadUrl,
   readInstalledDesktopProfile,
 } from "../dist/index.js";
 
@@ -469,4 +472,103 @@ test("CookieStore.applySetCookies merges cookies across separate instances safel
     else process.env.GEMINI_ASSISTANT_HOME = origHome;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("parseStreamGenerateResponse parses cand[12][0]['8'] dict format, extracts token/placeholder, and strips placeholder from text", () => {
+  const cand = new Array(13).fill(null);
+  cand[0] = "rc_dict1";
+  cand[1] = ["Here is your image\n\nhttp://googleusercontent.com/image_generation_content/0_1052\n\n"];
+  const metaTuple = [
+    null,
+    1,
+    "watermarked_img_123.png",
+    "https://lh3.googleusercontent.com/gg-dl/test_img_url",
+    null,
+    "$AfW07TokenXYZ",
+    null,
+    null,
+    null,
+    [1376, 768],
+    null,
+    "image/png",
+    null,
+    null,
+    null,
+    [1700000000, 0, 1534656],
+  ];
+  cand[12] = [
+    {
+      "8": [
+        [[[null, null, null, metaTuple]], ["http://googleusercontent.com/image_generation_content/0_1052", 0]],
+      ],
+    },
+  ];
+  const inner = [null, ["c_img", "r_img"], null, null, [cand]];
+  const frame = JSON.stringify([["wrb.fr", null, JSON.stringify(inner)]]);
+  const res = parseStreamGenerateResponse(`)]}'\n\n${frame.length}\n${frame}`, "56fdd199312815e2");
+  assert.equal(res.text, "Here is your image");
+  assert.equal(res.images?.length, 1);
+  assert.equal(res.images?.[0].url, "https://lh3.googleusercontent.com/gg-dl/test_img_url");
+  assert.equal(res.images?.[0].token, "$AfW07TokenXYZ");
+  assert.equal(res.images?.[0].placeholder, "http://googleusercontent.com/image_generation_content/0_1052");
+  assert.equal(res.images?.[0].filename, "watermarked_img_123.png");
+  assert.equal(res.images?.[0].width, 1376);
+  assert.equal(res.images?.[0].height, 768);
+  assert.equal(res.images?.[0].byteSize, 1534656);
+});
+
+test("parseStreamGenerateResponse and parseBatchExecuteResponse extract nested BardErrorInfo codes", () => {
+  const innerErr = [null, null, null, null, null, [3, null, [["type.googleapis.com/assistant.boq.bard.application.BardErrorInfo", [1052]]]]];
+  const streamFrame = JSON.stringify([["wrb.fr", null, JSON.stringify(innerErr)]]);
+  assert.throws(
+    () => parseStreamGenerateResponse(`)]}'\n\n${streamFrame.length}\n${streamFrame}`, "56fdd199312815e2"),
+    (err: unknown) => err instanceof GeminiRpcError && err.code === 1052 && err.message.includes("1052"),
+  );
+
+  const batchFrame = JSON.stringify([
+    ["wrb.fr", "c8o8Fe", null, null, null, [3, null, [["type.googleapis.com/assistant.boq.bard.application.BardErrorInfo", [1003]]]], "generic"],
+  ]);
+  const batchRes = parseBatchExecuteResponse(`)]}'\n\n${batchFrame.length}\n${batchFrame}`, "c8o8Fe");
+  assert.equal(batchRes.errorCode, 1003);
+});
+
+test("prepareGeminiImageDownloadUrl and buildDownloadGeneratedImagePayload format =s0, ?alr=yes, and c8o8Fe payload", () => {
+  assert.equal(
+    prepareGeminiImageDownloadUrl("https://lh3.googleusercontent.com/gg-dl/abc123"),
+    "https://lh3.googleusercontent.com/gg-dl/abc123=s0?alr=yes",
+  );
+  assert.equal(
+    prepareGeminiImageDownloadUrl("https://lh3.googleusercontent.com/gg-dl/abc123=s1024-rj"),
+    "https://lh3.googleusercontent.com/gg-dl/abc123=s0?alr=yes",
+  );
+
+  const payload = buildDownloadGeneratedImagePayload({
+    token: "$AfW07Tok",
+    prompt: "draw a cat",
+    conversationId: "c_1",
+    responseId: "r_1",
+    choiceId: "rc_1",
+    placeholder: "http://googleusercontent.com/image_generation_content/0_1052",
+  }) as unknown[];
+  assert.equal((payload[0] as unknown[])[0] !== null, true);
+  assert.deepEqual((payload[0] as unknown[])[1], [
+    "http://googleusercontent.com/image_generation_content/0_1052",
+    0,
+  ]);
+});
+
+test("parseCookieImport supports Netscape cookies.txt format", () => {
+  const txt = [
+    "# Netscape HTTP Cookie File",
+    "#HttpOnly_.google.com\tTRUE\t/\tTRUE\t1800000000\t__Secure-1PSID\tpsid_netscape",
+    ".google.com\tTRUE\t/\tTRUE\t1800000000\tSAPISID\tsapi_netscape",
+    ".example.com\tTRUE\t/\tTRUE\t1800000000\tIGNORED\tfoo",
+  ].join("\n");
+  const parsed = parseCookieImport(txt);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].name, "__Secure-1PSID");
+  assert.equal(parsed[0].value, "psid_netscape");
+  assert.equal(parsed[0].httpOnly, true);
+  assert.equal(parsed[1].name, "SAPISID");
+  assert.equal(parsed[1].value, "sapi_netscape");
 });

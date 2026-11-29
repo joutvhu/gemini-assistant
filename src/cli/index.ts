@@ -340,6 +340,12 @@ export function createCliProgram(): Command {
     .option("--alias <alias>", "Assign a friendly local alias to this session")
     .option("--system <instruction>", "Optional system instruction prefix")
     .option("--thoughts", "Include reasoning/thoughts when available", false)
+    .option("--save-images", "Download generated images locally", false)
+    .option("--output-dir <dir>", "Output directory for saved images")
+    .option("--output-path <path>", "Explicit output path for saved image")
+    .option("--no-upscale", "Skip c8o8Fe 2x image upscale")
+    .option("--no-watermark", "Keep Gemini watermark on saved PNGs")
+    .option("--timeout <ms>", "Override stream timeout in ms")
     .option("--json", "Output JSON")
     .action(async (prompt, opts, cmd) => {
       const client = new GeminiAssistantClient(getAccountIndex(cmd));
@@ -353,6 +359,12 @@ export function createCliProgram(): Command {
         alias: opts.alias,
         systemInstruction: opts.system,
         includeThoughts: Boolean(opts.thoughts),
+        saveImages: Boolean(opts.saveImages),
+        outputDir: opts.outputDir,
+        outputPath: opts.outputPath,
+        upscale2x: opts.upscale,
+        removeWatermark: opts.watermark,
+        timeoutMs: opts.timeout ? Number.parseInt(opts.timeout, 10) : undefined,
       });
       printOutput(res, opts.json, () => {
         console.log(
@@ -361,11 +373,16 @@ export function createCliProgram(): Command {
         if (res.thoughts) {
           console.log(`\n--- Thoughts ---\n${res.thoughts}`);
         }
-        console.log(`\n${res.answer}`);
+        if (res.answer) {
+          console.log(`\n${res.answer}`);
+        }
         if (res.images && res.images.length > 0) {
           console.log(`\n--- Images (${res.images.length}) ---`);
           for (const img of res.images) {
-            console.log(`* ${img.url}`);
+            const loc = img.localPath ? `${img.localPath} ` : "";
+            const dims =
+              img.width && img.height ? `[${img.width}x${img.height}] ` : "";
+            console.log(`* ${loc}${dims}${img.url}`);
           }
         }
         if (res.artifacts.length > 0) {
@@ -377,6 +394,64 @@ export function createCliProgram(): Command {
           }
         }
       });
+    });
+
+  // --- image ---
+  program
+    .command("image <prompt>")
+    .description(
+      "Generate or edit images, upscale 2x via c8o8Fe, download PNG, and remove watermark",
+    )
+    .option("-s, --session <idOrAlias>", "Continue existing conversationId or alias")
+    .option("-m, --mode <mode>", "Mode alias or ID (defaults to fast for new sessions)")
+    .option("-f, --file <paths...>", "Reference image file(s) for editing")
+    .option("--alias <alias>", "Assign a friendly local alias to this session")
+    .option("-o, --output-path <path>", "Explicit output PNG file path")
+    .option("--output-dir <dir>", "Directory to save generated PNGs")
+    .option("--no-upscale", "Skip c8o8Fe 2x upscale")
+    .option("--no-watermark", "Keep Gemini watermark on saved PNGs")
+    .option("--timeout <ms>", "Override stream timeout in ms")
+    .option("--json", "Output JSON")
+    .action(async (prompt, opts, cmd) => {
+      const client = new GeminiAssistantClient(getAccountIndex(cmd));
+      const res = await client.generateImage({
+        prompt,
+        session: opts.session,
+        mode: opts.mode,
+        files: opts.file,
+        alias: opts.alias,
+        outputPath: opts.outputPath,
+        outputDir: opts.outputDir,
+        upscale2x: opts.upscale,
+        removeWatermark: opts.watermark,
+        timeoutMs: opts.timeout ? Number.parseInt(opts.timeout, 10) : undefined,
+      });
+      printOutput(res, opts.json, () => {
+        console.log(
+          `[session=${res.conversationId}${res.alias ? ` @${res.alias}` : ""} mode=${res.mode.name ?? res.mode.id} turn=${res.turnCount}]`,
+        );
+        if (res.answer) console.log(`\n${res.answer}`);
+        for (const img of res.images ?? []) {
+          console.log(
+            `* ${img.localPath ?? img.url} (${img.width ?? "?"}x${img.height ?? "?"}, 2x=${Boolean(img.upscaled2x)}, wmRemoved=${Boolean(img.watermarkRemoved)})`,
+          );
+        }
+      });
+    });
+
+  // --- watermark ---
+  program
+    .command("watermark <inputPath>")
+    .description("Detect or remove the Gemini sparkle watermark from a local PNG")
+    .option("-o, --output <path>", "Destination PNG path (defaults to overwriting inputPath)")
+    .option("--detect-only", "Detect watermark presence without modifying the file", false)
+    .option("--json", "Output JSON")
+    .action(async (inputPath, opts, cmd) => {
+      const client = new GeminiAssistantClient(getAccountIndex(cmd));
+      const res = opts.detectOnly
+        ? await client.detectWatermark(inputPath)
+        : await client.removeWatermark(inputPath, opts.output);
+      printOutput(res, opts.json);
     });
 
   // --- interactive chat ---

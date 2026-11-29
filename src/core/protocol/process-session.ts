@@ -24,6 +24,17 @@ export interface GeneratedImage {
   url: string;
   alt?: string;
   title?: string;
+  filename?: string;
+  mimeType?: string;
+  width?: number;
+  height?: number;
+  byteSize?: number;
+  token?: string;
+  placeholder?: string;
+  localPath?: string;
+  upscaled2x?: boolean;
+  watermarkRemoved?: boolean;
+  watermarkError?: string;
 }
 
 export interface ProcessSessionResult {

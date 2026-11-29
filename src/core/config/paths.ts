@@ -54,6 +54,14 @@ export function getLockDir(): string {
   return path.join(getDataDir(), "locks");
 }
 
+export function getImagesDir(): string {
+  const override = process.env.GEMINI_IMAGES_DIR?.trim();
+  if (override) {
+    return path.resolve(override);
+  }
+  return path.join(os.homedir(), "Pictures", "gemini");
+}
+
 function compareSemver(a: string, b: string): number {
   const pa = a.split(".").map((n) => Number.parseInt(n, 10) || 0);
   const pb = b.split(".").map((n) => Number.parseInt(n, 10) || 0);

@@ -6,8 +6,10 @@ export interface HttpResponse {
   status: number;
   ok: boolean;
   headers: Headers;
+  body: ReadableStream<Uint8Array> | null;
   text(): Promise<string>;
   bytes(): Promise<Uint8Array>;
+  dispose(): void;
 }
 
 export interface HttpRequestOptions {
@@ -112,6 +114,7 @@ export class BrowserHttpClient {
         status: res.status,
         ok: res.ok,
         headers: res.headers,
+        body: (res.body as ReadableStream<Uint8Array> | null) ?? null,
         text: async () => {
           try {
             return await res.text();
@@ -125,6 +128,9 @@ export class BrowserHttpClient {
           } finally {
             clearTimeout(timer);
           }
+        },
+        dispose: () => {
+          clearTimeout(timer);
         },
       };
     } catch (err) {

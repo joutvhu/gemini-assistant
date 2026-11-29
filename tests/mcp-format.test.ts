@@ -183,6 +183,18 @@ test("formatMcpAskResponse, formatMcpSessionHistory, formatMcpSessionsList, form
     turnCount: 1,
     answer: "Hello",
     artifacts: [],
+    images: [
+      {
+        url: "https://lh3.googleusercontent.com/gg-dl/img1",
+        token: "$secret_tok",
+        placeholder: "http://googleusercontent.com/image_generation_content/0_1",
+        localPath: "C:\\tmp\\img1.png",
+        width: 2048,
+        height: 2048,
+        upscaled2x: true,
+        watermarkRemoved: true,
+      },
+    ],
     isNewSession: true,
   });
   assert.deepEqual(askOut, {
@@ -193,6 +205,16 @@ test("formatMcpAskResponse, formatMcpSessionHistory, formatMcpSessionsList, form
     tool: "search",
     turnCount: 1,
     answer: "Hello",
+    images: [
+      {
+        url: "https://lh3.googleusercontent.com/gg-dl/img1",
+        localPath: "C:\\tmp\\img1.png",
+        width: 2048,
+        height: 2048,
+        upscaled2x: true,
+        watermarkRemoved: true,
+      },
+    ],
   });
 
   const histOut = formatMcpSessionHistory({

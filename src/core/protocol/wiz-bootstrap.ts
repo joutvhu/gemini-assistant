@@ -87,12 +87,11 @@ export async function fetchWizBootstrap(
   http: BrowserHttpClient,
   accountIndex = 0,
 ): Promise<WizBootstrapData> {
-  const url =
-    accountIndex > 0
-      ? `https://gemini.google.com/u/${accountIndex}/app`
-      : "https://gemini.google.com/app";
+  const prefix = accountIndex > 0 ? `/u/${accountIndex}` : "";
+  const appUrl = `https://gemini.google.com${prefix}/app`;
+  const faqUrl = `https://gemini.google.com${prefix}/faq`;
 
-  const res = await http.request(url, {
+  const res = await http.request(appUrl, {
     method: "GET",
     headers: {
       accept:
@@ -105,12 +104,47 @@ export async function fetchWizBootstrap(
     throw new Error(`Failed to load Gemini app page: HTTP ${res.status}`);
   }
 
-  const html = await res.text();
-  const wiz = parseWizGlobalDataFromHtml(html);
+  const appHtml = await res.text();
+  let wiz = parseWizGlobalDataFromHtml(appHtml);
+  let bundleUrls = extractBundleUrlsFromHtml(appHtml);
+
+  const hasCoreTokens =
+    Boolean(wiz && typeof wiz.SNlM0e === "string" && wiz.SNlM0e) &&
+    Boolean(wiz && typeof wiz.cfb2h === "string" && wiz.cfb2h);
+
+  if (
+    !hasCoreTokens &&
+    !appHtml.includes("accounts.google.com/ServiceLogin") &&
+    !appHtml.includes("accounts.google.com/v3/signin")
+  ) {
+    const faqRes = await http
+      .request(faqUrl, {
+        method: "GET",
+        headers: {
+          accept:
+            "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
+          referer: appUrl,
+        },
+        timeoutMs: 30_000,
+      })
+      .catch(() => null);
+
+    if (faqRes?.ok) {
+      const faqHtml = await faqRes.text();
+      const faqWiz = parseWizGlobalDataFromHtml(faqHtml);
+      if (faqWiz) {
+        wiz = { ...(wiz ?? {}), ...faqWiz };
+      }
+      if (bundleUrls.length === 0) {
+        bundleUrls = extractBundleUrlsFromHtml(faqHtml);
+      }
+    }
+  }
+
   if (!wiz) {
     if (
-      html.includes("accounts.google.com/ServiceLogin") ||
-      html.includes("accounts.google.com/v3/signin")
+      appHtml.includes("accounts.google.com/ServiceLogin") ||
+      appHtml.includes("accounts.google.com/v3/signin")
     ) {
       throw new AuthRequiredError(
         "Google session is not authenticated. Run `gemini-assistant auth login` or `auth import`.",
@@ -163,7 +197,7 @@ export async function fetchWizBootstrap(
     locale,
     gaiaId,
     accountIndex,
-    bundleUrls: extractBundleUrlsFromHtml(html),
+    bundleUrls,
     raw: wiz,
   };
 }

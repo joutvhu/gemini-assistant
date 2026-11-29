@@ -1,6 +1,11 @@
 import { CookieStore } from "../auth/cookie-store.js";
 import { BrowserHttpClient } from "../transport/http-client.js";
-import { ProtocolDriftError } from "./batchexecute.js";
+import {
+  extractBardErrorCode,
+  formatGeminiRpcErrorMessage,
+  GeminiRpcError,
+  ProtocolDriftError,
+} from "./batchexecute.js";
 import {
   encodeExt525001261,
   GeneratedArtifact,
@@ -29,6 +34,7 @@ export interface StreamGenerateRequest {
   locale?: string;
   timezone?: string;
   deviceUuid?: string;
+  timeoutMs?: number;
 }
 
 export function buildStreamGenerateInnerReq(
@@ -112,29 +118,159 @@ function extractArtifacts(cand: unknown[]): GeneratedArtifact[] {
   return out;
 }
 
+function isImageCdnUrl(val: unknown): val is string {
+  return (
+    typeof val === "string" &&
+    (val.startsWith("https://lh3.googleusercontent.com/gg") ||
+      val.startsWith("https://lh3.googleusercontent.com/rd-gg") ||
+      val.startsWith("https://lh3.google.com/rd-gg") ||
+      val.startsWith("https://work.fife.usercontent.google.com/rd-gg"))
+  );
+}
+
+function findPlaceholderNearNode(node: unknown, depth = 0): string | undefined {
+  if (depth > 4 || node == null) return undefined;
+  if (
+    typeof node === "string" &&
+    /^https?:\/\/googleusercontent\.com\/image_generation_content\/\S+$/i.test(
+      node,
+    )
+  ) {
+    return node;
+  }
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const found = findPlaceholderNearNode(item, depth + 1);
+      if (found) return found;
+    }
+  }
+  return undefined;
+}
+
+function parseMetaTuple(
+  metaTuple: unknown[],
+  containerNode: unknown,
+): GeneratedImage | null {
+  const url = metaTuple[3];
+  if (!isImageCdnUrl(url)) return null;
+  const filename =
+    typeof metaTuple[2] === "string" && metaTuple[2] ? metaTuple[2] : undefined;
+  const tokenCandidate5 =
+    typeof metaTuple[5] === "string" && metaTuple[5] ? metaTuple[5] : undefined;
+  const tokenCandidate4 =
+    typeof metaTuple[4] === "string" && metaTuple[4] ? metaTuple[4] : undefined;
+  const token = tokenCandidate5 ?? tokenCandidate4;
+
+  const dims = Array.isArray(metaTuple[9]) ? metaTuple[9] : null;
+  const width =
+    dims && typeof dims[0] === "number" && dims[0] > 0 ? dims[0] : undefined;
+  const height =
+    dims && typeof dims[1] === "number" && dims[1] > 0 ? dims[1] : undefined;
+  const mimeType =
+    typeof metaTuple[11] === "string" && metaTuple[11].startsWith("image/")
+      ? metaTuple[11]
+      : undefined;
+  const sizeBlock = Array.isArray(metaTuple[15]) ? metaTuple[15] : null;
+  const byteSize =
+    sizeBlock && typeof sizeBlock[2] === "number" && sizeBlock[2] > 0
+      ? sizeBlock[2]
+      : undefined;
+  const placeholder = findPlaceholderNearNode(containerNode);
+
+  return {
+    url,
+    ...(filename ? { filename, title: filename } : {}),
+    ...(mimeType ? { mimeType } : {}),
+    ...(width !== undefined ? { width } : {}),
+    ...(height !== undefined ? { height } : {}),
+    ...(byteSize !== undefined ? { byteSize } : {}),
+    ...(token ? { token } : {}),
+    ...(placeholder ? { placeholder } : {}),
+  };
+}
+
 function extractImages(cand: unknown[]): GeneratedImage[] {
-  const out: GeneratedImage[] = [];
-  const seen = new Set<string>();
-  const scan = (node: unknown, depth = 0) => {
-    if (depth > 8 || node == null) return;
-    if (typeof node === "string") {
-      if (
-        (node.startsWith("https://lh3.googleusercontent.com/gg") ||
-          node.startsWith("https://lh3.googleusercontent.com/rd-gg") ||
-          node.startsWith("https://lh3.google.com/rd-gg")) &&
-        !seen.has(node)
-      ) {
-        seen.add(node);
-        out.push({ url: node });
-      }
+  const byUrl = new Map<string, GeneratedImage>();
+  const f12 = cand[12];
+
+  const upsert = (img: GeneratedImage) => {
+    const prev = byUrl.get(img.url);
+    if (!prev) {
+      byUrl.set(img.url, img);
       return;
     }
-    if (Array.isArray(node)) {
-      for (const item of node) scan(item, depth + 1);
-    }
+    byUrl.set(img.url, {
+      ...prev,
+      ...img,
+      token: img.token ?? prev.token,
+      placeholder: img.placeholder ?? prev.placeholder,
+      filename: img.filename ?? prev.filename,
+      mimeType: img.mimeType ?? prev.mimeType,
+      width: img.width ?? prev.width,
+      height: img.height ?? prev.height,
+      byteSize: img.byteSize ?? prev.byteSize,
+    });
   };
-  scan(cand[12]);
-  return out;
+
+  if (Array.isArray(f12)) {
+    // 1. Old / intermediate list format: cand[12][7][0]
+    const f12_7 = Array.isArray(f12[7]) ? f12[7] : null;
+    const oldImgs = f12_7 && Array.isArray(f12_7[0]) ? f12_7[0] : null;
+    if (oldImgs) {
+      for (const entry of oldImgs) {
+        if (!Array.isArray(entry)) continue;
+        const inner0 = Array.isArray(entry[0]) ? entry[0] : null;
+        const metaTuple = inner0 && Array.isArray(inner0[3]) ? inner0[3] : null;
+        if (metaTuple) {
+          const parsed = parseMetaTuple(metaTuple, entry);
+          if (parsed) upsert(parsed);
+        }
+      }
+    }
+
+    // 2. New dict format: cand[12][0]["8"]
+    const first = f12[0];
+    if (
+      first &&
+      typeof first === "object" &&
+      !Array.isArray(first) &&
+      Array.isArray((first as Record<string, unknown>)["8"])
+    ) {
+      const newImgs = (first as Record<string, unknown>)["8"] as unknown[];
+      for (const entry of newImgs) {
+        if (!Array.isArray(entry)) continue;
+        const inner0 = Array.isArray(entry[0]) ? entry[0] : null;
+        const inner00 = inner0 && Array.isArray(inner0[0]) ? inner0[0] : null;
+        const metaTuple =
+          inner00 && Array.isArray(inner00[3]) ? inner00[3] : null;
+        if (metaTuple) {
+          const parsed = parseMetaTuple(metaTuple, entry);
+          if (parsed) upsert(parsed);
+        }
+      }
+    }
+  }
+
+  // 3. Fallback deep scan supporting both arrays and plain objects
+  if (byUrl.size === 0) {
+    const scan = (node: unknown, depth = 0) => {
+      if (depth > 10 || node == null) return;
+      if (isImageCdnUrl(node)) {
+        upsert({ url: node });
+        return;
+      }
+      if (Array.isArray(node)) {
+        for (const item of node) scan(item, depth + 1);
+      } else if (typeof node === "object") {
+        for (const val of Object.values(node as Record<string, unknown>)) {
+          scan(val, depth + 1);
+        }
+      }
+    };
+    scan(f12);
+  }
+
+  return [...byUrl.values()];
 }
 
 export function parseStreamGenerateResponse(
@@ -152,7 +288,8 @@ export function parseStreamGenerateResponse(
   let rpcErrorCode: number | undefined;
   let sawWrbFrame = false;
   const artifacts: GeneratedArtifact[] = [];
-  const images: GeneratedImage[] = [];
+  const imagesByUrl = new Map<string, GeneratedImage>();
+  const textPlaceholders: string[] = [];
 
   for (const line of lines) {
     const trimmed = line.trim();
@@ -170,9 +307,8 @@ export function parseStreamGenerateResponse(
       sawWrbFrame = true;
       const payloadStr = entry[2];
       if (typeof payloadStr !== "string") {
-        if (Array.isArray(entry[5]) && entry[5].length > 0) {
-          rpcErrorCode = Number(entry[5][0]);
-        }
+        const code = extractBardErrorCode(entry[5]);
+        if (code !== undefined) rpcErrorCode = code;
         continue;
       }
 
@@ -184,6 +320,11 @@ export function parseStreamGenerateResponse(
       }
       const root = asArray(inner);
       if (!root) continue;
+
+      const innerErrCode = extractBardErrorCode(root[5]);
+      if (innerErrCode !== undefined) {
+        rpcErrorCode = innerErrCode;
+      }
 
       const meta = asArray(root[1]);
       if (meta) {
@@ -206,6 +347,14 @@ export function parseStreamGenerateResponse(
             ) {
               latestText = textArr[0];
             }
+            const phMatches = textArr[0].match(
+              /https?:\/\/googleusercontent\.com\/image_generation_content\/\S+/gi,
+            );
+            if (phMatches) {
+              for (const ph of phMatches) {
+                if (!textPlaceholders.includes(ph)) textPlaceholders.push(ph);
+              }
+            }
           }
           const thoughts = extractThoughts(first);
           if (thoughts) latestThoughts = thoughts;
@@ -215,13 +364,39 @@ export function parseStreamGenerateResponse(
             artifacts.push(...arts);
           }
           const imgs = extractImages(first);
-          if (imgs.length > 0) {
-            images.length = 0;
-            images.push(...imgs);
+          for (const img of imgs) {
+            const prev = imagesByUrl.get(img.url);
+            imagesByUrl.set(img.url, {
+              ...(prev ?? {}),
+              ...img,
+              token: img.token ?? prev?.token,
+              placeholder: img.placeholder ?? prev?.placeholder,
+              filename: img.filename ?? prev?.filename,
+              mimeType: img.mimeType ?? prev?.mimeType,
+              width: img.width ?? prev?.width,
+              height: img.height ?? prev?.height,
+              byteSize: img.byteSize ?? prev?.byteSize,
+            });
           }
         }
       }
     }
+  }
+
+  const images = [...imagesByUrl.values()];
+  if (images.length > 0) {
+    images.forEach((img, i) => {
+      if (!img.placeholder && textPlaceholders[i]) {
+        img.placeholder = textPlaceholders[i];
+      }
+    });
+    latestText = latestText
+      .replace(
+        /https?:\/\/googleusercontent\.com\/image_generation_content\/\S+/gi,
+        "",
+      )
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
   }
 
   if (
@@ -230,7 +405,10 @@ export function parseStreamGenerateResponse(
     !images.length &&
     rpcErrorCode !== undefined
   ) {
-    throw new Error(`StreamGenerate failed with RPC error ${rpcErrorCode}`);
+    throw new GeminiRpcError(
+      rpcErrorCode,
+      formatGeminiRpcErrorMessage(rpcErrorCode, "StreamGenerate"),
+    );
   }
   if (!sawWrbFrame && rawText.trim().length > 0) {
     throw new ProtocolDriftError(
@@ -248,6 +426,47 @@ export function parseStreamGenerateResponse(
     ...(images.length > 0 ? { images } : {}),
     modeId,
   };
+}
+
+function resolveAdaptiveTimeoutMs(req: StreamGenerateRequest): number {
+  if (req.timeoutMs && req.timeoutMs > 0) return req.timeoutMs;
+  const envTimeout = Number.parseInt(
+    process.env.GEMINI_STREAM_TIMEOUT_MS ?? "",
+    10,
+  );
+  if (Number.isFinite(envTimeout) && envTimeout > 0) return envTimeout;
+  const hasHeavyTool = req.featureModeIds?.some((id) =>
+    [1, 11, 14, 21].includes(id),
+  );
+  const isDeepThink = req.thinkingLevel === 3;
+  if (hasHeavyTool || isDeepThink) {
+    return 420_000;
+  }
+  return 180_000;
+}
+
+async function readStreamGenerateBody(
+  res: Awaited<ReturnType<BrowserHttpClient["request"]>>,
+): Promise<string> {
+  if (!res.body) {
+    return res.text();
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let accumulated = "";
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        accumulated += decoder.decode(value, { stream: true });
+      }
+    }
+    accumulated += decoder.decode();
+    return accumulated;
+  } finally {
+    res.dispose();
+  }
 }
 
 /**
@@ -295,6 +514,8 @@ export async function runStreamGenerateTurn(
     ? `/app/${req.conversationId.replace(/^c_/, "")}`
     : "/app";
 
+  const timeoutMs = resolveAdaptiveTimeoutMs(req);
+
   const res = await http.request(url.toString(), {
     method: "POST",
     headers: {
@@ -315,15 +536,16 @@ export async function runStreamGenerateTurn(
       referer: `https://gemini.google.com${sourcePath}`,
     },
     body: form.toString(),
-    timeoutMs: 180_000,
+    timeoutMs,
   });
 
   if (res.status === 401 || res.status === 403) {
+    res.dispose();
     throw new AuthRequiredError(
       `StreamGenerate rejected with HTTP ${res.status}. Re-authenticate with \`gemini-assistant auth login\`.`,
     );
   }
-  const bodyText = await res.text();
+  const bodyText = await readStreamGenerateBody(res);
   if (!res.ok) {
     throw new Error(
       `StreamGenerate failed (HTTP ${res.status}): ${bodyText.slice(0, 300)}`,

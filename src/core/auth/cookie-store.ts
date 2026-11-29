@@ -388,8 +388,8 @@ export class CookieStore {
 }
 
 /**
- * Parses either JSON cookie arrays (Chrome/CDP/Cookie-Editor) or a raw
- * `Cookie: a=1; b=2` header string into StoredCookie records.
+ * Parses JSON cookie arrays (Chrome/CDP/Cookie-Editor), Netscape `cookies.txt`
+ * exports, or a raw `Cookie: a=1; b=2` header string into StoredCookie records.
  */
 export function parseCookieImport(input: string): StoredCookie[] {
   const trimmed = input.trim();
@@ -427,6 +427,42 @@ export function parseCookieImport(input: string): StoredCookie[] {
       });
     }
     return out;
+  }
+
+  // Try Netscape cookies.txt (7+ tab-separated columns, supporting #HttpOnly_ prefix)
+  const netscapeOut: StoredCookie[] = [];
+  for (const rawLine of trimmed.split(/\r?\n/)) {
+    let line = rawLine.trim();
+    if (!line) continue;
+    let httpOnly = false;
+    if (line.startsWith("#HttpOnly_")) {
+      httpOnly = true;
+      line = line.slice("#HttpOnly_".length);
+    } else if (line.startsWith("#")) {
+      continue;
+    }
+    const cols = line.split("\t");
+    if (cols.length < 7) continue;
+    const rawDomain = cols[0] ?? "";
+    const cookiePath = cols[2] || "/";
+    const secure = (cols[3] ?? "").toUpperCase() === "TRUE";
+    const expiresNum = Number.parseInt(cols[4] ?? "", 10);
+    const name = (cols[5] ?? "").trim();
+    const value = (cols[6] ?? "").trim();
+    if (!name || !rawDomain.toLowerCase().includes("google.com")) continue;
+    netscapeOut.push({
+      name,
+      value,
+      domain: normalizeDomain(rawDomain),
+      path: cookiePath,
+      expires:
+        Number.isFinite(expiresNum) && expiresNum > 0 ? expiresNum : undefined,
+      httpOnly,
+      secure,
+    });
+  }
+  if (netscapeOut.length > 0) {
+    return netscapeOut;
   }
 
   const stripped = trimmed.replace(/^cookie:\s*/i, "");

@@ -333,7 +333,24 @@ export function formatMcpAskResponse(res: AskResponse): Record<string, unknown> 
     answer: res.answer,
     ...(res.thoughts ? { thoughts: res.thoughts } : {}),
     ...(res.artifacts.length > 0 ? { artifacts: res.artifacts } : {}),
-    ...(res.images && res.images.length > 0 ? { images: res.images } : {}),
+    ...(res.images && res.images.length > 0
+      ? {
+          images: res.images.map((img) => ({
+            url: img.url,
+            ...(img.localPath ? { localPath: img.localPath } : {}),
+            ...(img.filename ? { filename: img.filename } : {}),
+            ...(img.mimeType ? { mimeType: img.mimeType } : {}),
+            ...(img.width !== undefined ? { width: img.width } : {}),
+            ...(img.height !== undefined ? { height: img.height } : {}),
+            ...(img.byteSize !== undefined ? { byteSize: img.byteSize } : {}),
+            ...(img.upscaled2x !== undefined ? { upscaled2x: img.upscaled2x } : {}),
+            ...(img.watermarkRemoved !== undefined
+              ? { watermarkRemoved: img.watermarkRemoved }
+              : {}),
+            ...(img.watermarkError ? { watermarkError: img.watermarkError } : {}),
+          })),
+        }
+      : {}),
   };
 }
 

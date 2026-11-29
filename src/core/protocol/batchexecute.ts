@@ -15,6 +15,59 @@ export class ProtocolDriftError extends Error {
   }
 }
 
+export class GeminiRpcError extends Error {
+  constructor(
+    public readonly code: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = "GeminiRpcError";
+  }
+}
+
+export function extractBardErrorCode(errArr: unknown): number | undefined {
+  if (!Array.isArray(errArr)) return undefined;
+  const details = errArr[2];
+  if (Array.isArray(details)) {
+    for (const item of details) {
+      if (
+        Array.isArray(item) &&
+        typeof item[0] === "string" &&
+        item[0].includes("BardErrorInfo") &&
+        Array.isArray(item[1]) &&
+        typeof item[1][0] === "number"
+      ) {
+        return item[1][0];
+      }
+    }
+  }
+  if (typeof errArr[0] === "number") return errArr[0];
+  if (typeof errArr[0] === "string" && /^\d+$/.test(errArr[0])) {
+    return Number(errArr[0]);
+  }
+  return undefined;
+}
+
+export function formatGeminiRpcErrorMessage(
+  code: number,
+  operation = "Gemini RPC",
+): string {
+  switch (code) {
+    case 1037:
+      return `${operation} rate limit or quota exceeded (RPC error 1037). Wait a moment before retrying.`;
+    case 9:
+      return `${operation} rejected: account lacks access to the requested Gemini feature or mode (RPC error 9).`;
+    case 13:
+      return `${operation} failed with a transient backend generation error (RPC error 13). Retry or rephrase prompt.`;
+    case 1052:
+      return `${operation} failed: model or routing configuration may have rotated (RPC error 1052). Try syncing schema (\`gemini-assistant sync-schema\`).`;
+    case 1003:
+      return `${operation} rejected: invalid or expired token/placeholder (RPC error 1003).`;
+    default:
+      return `${operation} failed with RPC error ${code}`;
+  }
+}
+
 export interface ThinkingLevelOption {
   id: number;
   code: string;
@@ -193,7 +246,7 @@ export function parseBatchExecuteResponse(
         return {
           rpcid: targetRpcid,
           data: null,
-          errorCode: Array.isArray(errArr) ? Number(errArr[0]) : undefined,
+          errorCode: extractBardErrorCode(errArr),
         };
       }
     }
@@ -834,4 +887,87 @@ export async function deleteRemoteConversation(
       );
     }
   }
+}
+
+function makeDownloadGenId(): string {
+  const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
+  let base = "";
+  for (let i = 0; i < 6; i += 1) {
+    base += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return (base + base + base).slice(0, 16);
+}
+
+export function buildDownloadGeneratedImagePayload(params: {
+  token: string;
+  prompt: string;
+  conversationId: string;
+  responseId: string;
+  choiceId: string;
+  placeholder?: string;
+  imageIndex?: number;
+}): unknown[] {
+  const idx = params.imageIndex ?? 0;
+  const genId = makeDownloadGenId();
+  const placeholder =
+    params.placeholder ||
+    `http://googleusercontent.com/image_generation_content/${idx}`;
+  return [
+    [
+      [null, null, null, [null, null, null, null, null, params.token]],
+      [placeholder, idx],
+      null,
+      [19, params.prompt],
+      null,
+      null,
+      null,
+      null,
+      null,
+      genId,
+    ],
+    [params.responseId, params.choiceId, params.conversationId, null, genId],
+    1,
+    0,
+    1,
+  ];
+}
+
+export async function fetch2xImageDownloadUrl(
+  http: BrowserHttpClient,
+  wiz: WizBootstrapData,
+  schema: SchemaRegistry,
+  params: {
+    token: string;
+    prompt: string;
+    conversationId: string;
+    responseId: string;
+    choiceId: string;
+    placeholder?: string;
+    imageIndex?: number;
+  },
+): Promise<string | null> {
+  if (
+    !params.token ||
+    !params.conversationId ||
+    !params.responseId ||
+    !params.choiceId
+  ) {
+    return null;
+  }
+  const rpcid = schema.getRpcId("DownloadGeneratedImage");
+  const payload = buildDownloadGeneratedImagePayload(params);
+  const sourcePath = `/app/${params.conversationId.replace(/^c_/, "")}`;
+  const res = await callBatchExecute<unknown[]>(
+    http,
+    wiz,
+    rpcid,
+    payload,
+    sourcePath,
+  );
+  if (res.errorCode !== undefined) {
+    return null;
+  }
+  return Array.isArray(res.data) && typeof res.data[0] === "string"
+    ? res.data[0]
+    : null;
 }
