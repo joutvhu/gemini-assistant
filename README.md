@@ -43,46 +43,46 @@ npm run local:uninstall
 
 ```bash
 # Opens Edge/Chrome via CDP to sign in and capture Google session cookies
-node dist/index.js auth login
+gemini-assistant auth login
 
 # Or import cookies from a JSON file or Cookie header
-node dist/index.js auth import --file cookies.json
+gemini-assistant auth import --file cookies.json
 ```
 
 ### 2. Verify & Sync
 
 ```bash
-node dist/index.js status --rotate --json
-node dist/index.js modes --json
-node dist/index.js sync-schema --json
+gemini-assistant status --rotate --json
+gemini-assistant modes --json
+gemini-assistant sync-schema --json
 ```
 
 ### 3. CLI Usage
 
 ```bash
 # Start a new session with a specific mode and local alias
-node dist/index.js ask "Summarize tradeoffs between WebChannel and SSE" --mode thinking --alias webchannel-notes --json
+gemini-assistant ask "Summarize tradeoffs between WebChannel and SSE" --mode thinking --alias webchannel-notes --json
 
 # Continue an existing session (by alias or c_... conversationId) and switch mode
-node dist/index.js ask "Turn that into a checklist" --session webchannel-notes --mode fast --json
+gemini-assistant ask "Turn that into a checklist" --session webchannel-notes --mode fast --json
 
 # List sessions (remote + local) and inspect turns
-node dist/index.js sessions list --json
-node dist/index.js sessions show webchannel-notes --json
+gemini-assistant sessions list --json
+gemini-assistant sessions show webchannel-notes --json
 
 # Interactive multi-turn REPL
-node dist/index.js chat
+gemini-assistant chat
 
 # Generate an image (2x upscale via c8o8Fe, full-res download, auto watermark cleanup)
-node dist/index.js image "A tiny paper origami crane on a blue desk" --json
+gemini-assistant image "A tiny paper origami crane on a blue desk" --json
 
 # Detect or clean a Gemini sparkle watermark on a local PNG
-node dist/index.js watermark ./image.png --detect-only --json
+gemini-assistant watermark ./image.png --detect-only --json
 ```
 
 ### 4. MCP Server Configuration
 
-Run via stdio using the unified `gemini-assistant` command (`gemini-assistant mcp`, or `node dist/index.js mcp`):
+Run via stdio using the unified `gemini-assistant` command (`gemini-assistant mcp`):
 
 ```json
 {
@@ -90,19 +90,6 @@ Run via stdio using the unified `gemini-assistant` command (`gemini-assistant mc
     "gemini-assistant": {
       "command": "gemini-assistant",
       "args": ["mcp"]
-    }
-  }
-}
-```
-
-Or without global install:
-
-```json
-{
-  "mcpServers": {
-    "gemini-assistant": {
-      "command": "node",
-      "args": ["f:\\Documents\\Library\\AI\\gemini-web\\gemini-assistant\\dist\\index.js", "mcp"]
     }
   }
 }
