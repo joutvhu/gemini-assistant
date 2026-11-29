@@ -101,9 +101,7 @@ Exposed MCP tools:
 - `gemini_status`
 - `gemini_list_modes`
 - `gemini_capabilities`
-- `gemini_list_sessions`
-- `gemini_get_session`
-- `gemini_search_sessions`
+- `gemini_sessions` (list, search, or inspect turns/media for a session)
 - `gemini_chat` (unified conversation, search, deep research, canvas, image, music, and video generation)
 - `gemini_rename_session`
 - `gemini_delete_session`

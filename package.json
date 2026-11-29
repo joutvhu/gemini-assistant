@@ -1,6 +1,6 @@
 {
   "name": "gemini-assistant",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "TypeScript CLI and MCP server integrating Gemini Web as an assistant for AI agents",
   "type": "module",
   "main": "dist/index.js",

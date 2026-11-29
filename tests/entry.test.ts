@@ -63,7 +63,7 @@ test("dist/index.js runs as unified CLI entrypoint", () => {
   assert.match(res.stdout, /\bmcp\b/);
 });
 
-test("MCP stdio server lists all 10 tools and exits cleanly on stdin close", async () => {
+test("MCP stdio server lists all 8 tools and exits cleanly on stdin close", async () => {
   const entryPath = path.resolve("dist/index.js");
   const child = spawn(process.execPath, [entryPath, "mcp"], {
     stdio: ["pipe", "pipe", "pipe"],
@@ -113,9 +113,13 @@ test("MCP stdio server lists all 10 tools and exits cleanly on stdin close", asy
     .map((l) => JSON.parse(l) as { id?: number; result?: { tools?: Array<{ name: string }> } });
   const listResp = lines.find((l) => l.id === 2);
   const toolNames = listResp?.result?.tools?.map((t) => t.name) ?? [];
-  assert.equal(toolNames.length, 10);
+  assert.equal(toolNames.length, 8);
   assert.ok(toolNames.includes("gemini_chat"));
+  assert.ok(toolNames.includes("gemini_sessions"));
   assert.ok(!toolNames.includes("gemini_ask"));
+  assert.ok(!toolNames.includes("gemini_list_sessions"));
+  assert.ok(!toolNames.includes("gemini_get_session"));
+  assert.ok(!toolNames.includes("gemini_search_sessions"));
   assert.ok(!toolNames.includes("gemini_generate_image"));
   assert.ok(!toolNames.includes("gemini_generate_music"));
   assert.ok(!toolNames.includes("gemini_generate_video"));

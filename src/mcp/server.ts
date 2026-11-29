@@ -129,27 +129,37 @@ export function createGeminiMcpServer(accountIndex = 0): McpServer {
   );
 
   server.registerTool(
-    "gemini_list_sessions",
+    "gemini_sessions",
     {
-      title: "List Gemini Conversation Sessions",
+      title: "List, Search, or Inspect Gemini Sessions",
       description:
-        "List conversation sessions from Gemini Web account and/or local session alias store, with pagination support.",
+        "Read-only Gemini session inspector. Pass `session` (c_... or local alias) to retrieve turns, generated images/audio/video media, and pending async task status; pass `query` to search remote conversations; or omit both to list remote and local sessions.",
       inputSchema: {
+        session: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Conversation ID (c_...) or local alias to inspect turns/history"),
+        query: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Search keyword or phrase across remote Gemini conversations"),
         source: z
           .enum(["all", "remote", "local"])
           .optional()
-          .describe("Where to list sessions from (default: all)"),
+          .describe("Where to list sessions from when listing (default: all)"),
         limit: z
           .number()
           .int()
           .min(1)
           .max(100)
           .optional()
-          .describe("Maximum number of sessions to return (default: 30)"),
+          .describe("Maximum number of sessions (default: 30) or turns (default: 20) to return"),
         cursor: z
           .string()
           .optional()
-          .describe("Pagination cursor returned by a previous call"),
+          .describe("Pagination cursor returned by a previous list or inspect call"),
       },
       annotations: {
         readOnlyHint: true,
@@ -158,8 +168,26 @@ export function createGeminiMcpServer(accountIndex = 0): McpServer {
         openWorldHint: true,
       },
     },
-    async ({ source, limit, cursor }) => {
+    async ({ session, query, source, limit, cursor }) => {
       try {
+        if (session && query) {
+          throw new Error(
+            "Pass either 'session' (inspect history), 'query' (search), or neither (list) — not both.",
+          );
+        }
+        if (session) {
+          const res = await client.getSession(session, {
+            limit,
+            cursor: cursor ?? null,
+          });
+          return toJsonResult(
+            formatMcpSessionHistory(res, client.getCachedModes()),
+          );
+        }
+        if (query) {
+          const conversations = await client.searchSessions(query);
+          return toJsonResult(formatMcpSearchSessions(conversations));
+        }
         const res = await client.listSessions({
           source,
           limit,
@@ -168,76 +196,6 @@ export function createGeminiMcpServer(accountIndex = 0): McpServer {
         return toJsonResult(
           formatMcpSessionsList(res, client.getCachedModes()),
         );
-      } catch (err) {
-        return toToolError(err);
-      }
-    },
-  );
-
-  server.registerTool(
-    "gemini_get_session",
-    {
-      title: "Get Gemini Session History",
-      description:
-        "Retrieve recent turns (prompts, answers, modes, generated images/audio/video media, and pending async task status) of an existing conversation by conversationId (c_...) or local alias.",
-      inputSchema: {
-        session: z
-          .string()
-          .min(1)
-          .describe("Conversation ID (c_...) or local alias"),
-        limit: z
-          .number()
-          .int()
-          .min(1)
-          .max(100)
-          .optional()
-          .describe("Maximum number of turns to fetch (default: 20)"),
-        cursor: z
-          .string()
-          .optional()
-          .describe("Pagination cursor for older turns"),
-      },
-      annotations: {
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: true,
-      },
-    },
-    async ({ session, limit, cursor }) => {
-      try {
-        const res = await client.getSession(session, {
-          limit,
-          cursor: cursor ?? null,
-        });
-        return toJsonResult(
-          formatMcpSessionHistory(res, client.getCachedModes()),
-        );
-      } catch (err) {
-        return toToolError(err);
-      }
-    },
-  );
-
-  server.registerTool(
-    "gemini_search_sessions",
-    {
-      title: "Search Gemini Sessions",
-      description: "Search remote Gemini conversation history by keyword.",
-      inputSchema: {
-        query: z.string().min(1).describe("Search keyword or phrase"),
-      },
-      annotations: {
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: true,
-      },
-    },
-    async ({ query }) => {
-      try {
-        const conversations = await client.searchSessions(query);
-        return toJsonResult(formatMcpSearchSessions(conversations));
       } catch (err) {
         return toToolError(err);
       }

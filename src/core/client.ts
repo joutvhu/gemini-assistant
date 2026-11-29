@@ -1036,7 +1036,7 @@ export class GeminiAssistantClient {
       result.text ||
       (finalPendingTask
         ? finalPendingTask.statusText ||
-          "Generation started asynchronously. Check this session later with gemini_get_session."
+          "Generation started asynchronously. Check this session later with gemini_sessions."
         : "");
 
     return {
