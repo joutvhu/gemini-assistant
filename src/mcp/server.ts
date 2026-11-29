@@ -10,7 +10,6 @@ import {
   formatMcpSessionHistory,
   formatMcpSessionsList,
   formatMcpStatus,
-  formatMcpSyncSchema,
 } from "./format.js";
 
 function toToolError(err: unknown) {
@@ -394,30 +393,6 @@ export function createGeminiMcpServer(accountIndex = 0): McpServer {
       try {
         const conversationId = await client.deleteSession(session);
         return toJsonResult({ conversationId, deleted: true });
-      } catch (err) {
-        return toToolError(err);
-      }
-    },
-  );
-
-  server.registerTool(
-    "gemini_sync_schema",
-    {
-      title: "Sync Gemini Web Schema",
-      description:
-        "Force re-sync RPC IDs and protocol endpoints from the live Gemini Web bundle.",
-      inputSchema: {},
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: true,
-      },
-    },
-    async () => {
-      try {
-        const schema = await client.syncSchema(true);
-        return toJsonResult(formatMcpSyncSchema(schema));
       } catch (err) {
         return toToolError(err);
       }

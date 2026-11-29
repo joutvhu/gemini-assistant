@@ -40,6 +40,7 @@ import {
   fetchModeFeatureQuota,
   fetchUserStatusCapabilities,
   GeminiMode,
+  GeminiRpcError,
   GxuBudgetEntry,
   listConversationTurns,
   listRemoteConversations,
@@ -363,10 +364,19 @@ export class GeminiAssistantClient {
 
         throw err;
       }
-      if (idempotent && err instanceof ProtocolDriftError) {
+      if (err instanceof GeminiRpcError && err.code === 1052) {
+        this.invalidateCaches();
         const wiz = await this.ensureBootstrap(true);
         await this.schemaRegistry.syncForBootstrap(this.http, wiz, { force: true });
         return await fn(wiz);
+      }
+      if (err instanceof ProtocolDriftError) {
+        this.invalidateCaches();
+        const wiz = await this.ensureBootstrap(true);
+        await this.schemaRegistry.syncForBootstrap(this.http, wiz, { force: true });
+        if (idempotent) {
+          return await fn(wiz);
+        }
       }
       throw err;
     }
@@ -789,11 +799,11 @@ export class GeminiAssistantClient {
       );
     }
 
-    const protocol = this.schemaRegistry.getProtocol();
     let usedWiz: WizBootstrapData | null = null;
     const result: ProcessSessionResult = await this.withAutoRecovery(
       (wiz) => {
         usedWiz = wiz;
+        const protocol = this.schemaRegistry.getProtocol();
         return runStreamGenerateTurn(
           this.http,
           this.cookieStore,

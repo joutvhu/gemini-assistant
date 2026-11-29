@@ -8,8 +8,7 @@ description: Use Google Gemini Web via the gemini-assistant MCP server or CLI fo
 ## Pre-Flight & Mode Selection
 
 - Call `gemini_capabilities` (or `gemini_list_modes`) before selecting an explicit `mode` or `thinkingLevel`. Accounts return live `unlocked` flags (`neon_pro_policy` etc.) and per-mode `thinkingLevels` (`low`, `medium`, `high`, `deep_think`). Passing a locked mode throws an error.
-- Call `gemini_status` only to diagnose authentication or schema sync state.
-- Run `gemini_sync_schema` if Gemini deploys a new web build and RPC calls fail with model/routing rotation errors (e.g., RPC error `1052`).
+- Call `gemini_status` only to diagnose authentication or schema sync state. (Schema sync runs automatically on build label changes, `ProtocolDriftError`, and RPC `1052`; for manual CLI debugging use `gemini-assistant sync-schema`.)
 
 ## Conversations & Multi-Turn Continuity
 

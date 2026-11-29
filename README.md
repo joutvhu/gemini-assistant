@@ -105,7 +105,6 @@ Exposed MCP tools:
 - `gemini_chat` (unified conversation, search, deep research, canvas, image, music, and video generation)
 - `gemini_rename_session`
 - `gemini_delete_session`
-- `gemini_sync_schema`
 
 ### 5. Environment Variables
 
