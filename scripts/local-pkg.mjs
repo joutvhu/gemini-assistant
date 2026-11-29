@@ -39,7 +39,7 @@ function runNpm(args, options = {}) {
   if (result.error) {
     throw result.error;
   }
-  if (result.status !== 0) {
+  if (result.status !== 0 && !options.allowFailure) {
     process.exit(result.status ?? 1);
   }
   return result;
@@ -78,6 +78,106 @@ function getGlobalPrefix() {
   return res.stdout.trim();
 }
 
+function getGlobalRoot() {
+  const res = runNpm(["root", "-g"], { capture: true });
+  return res.stdout.trim();
+}
+
+function findRunningPackagePids(pkgName) {
+  if (process.platform !== "win32") {
+    return [];
+  }
+  try {
+    const escapedName = pkgName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const psCommand = [
+      "Get-CimInstance Win32_Process -Filter \"Name = 'node.exe'\"",
+      `| Where-Object { $_.CommandLine -match '${escapedName}' -and $_.CommandLine -notmatch 'local-pkg\\.mjs' }`,
+      "| Select-Object -ExpandProperty ProcessId",
+    ].join(" ");
+    const res = spawnSync(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", psCommand],
+      { encoding: "utf8", timeout: 5000 },
+    );
+    if (res.status !== 0 || !res.stdout) {
+      return [];
+    }
+    return res.stdout
+      .split(/\r?\n/)
+      .map((line) => Number(line.trim()))
+      .filter((pid) => Number.isInteger(pid) && pid > 0 && pid !== process.pid);
+  } catch {
+    return [];
+  }
+}
+
+function cleanupLeftoverTempDirs(globalRoot, pkgName) {
+  const lockedDirs = [];
+  if (!globalRoot || !fs.existsSync(globalRoot)) {
+    return lockedDirs;
+  }
+  const prefix = `.${pkgName}-`;
+  for (const entry of fs.readdirSync(globalRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !entry.name.startsWith(prefix)) {
+      continue;
+    }
+    const dirPath = path.join(globalRoot, entry.name);
+    try {
+      fs.rmSync(dirPath, { recursive: true, force: true });
+    } catch {
+      lockedDirs.push(dirPath);
+    }
+  }
+  return lockedDirs;
+}
+
+function reportPostActionNotices(pkgName, actionLabel, exitStatus, options = {}) {
+  const { isUninstall = false } = options;
+  const globalRoot = getGlobalRoot();
+  const lockedDirs = cleanupLeftoverTempDirs(globalRoot, pkgName);
+  const runningPids = findRunningPackagePids(pkgName);
+  const pidInfo = runningPids.length > 0 ? ` (PIDs: ${runningPids.join(", ")})` : "";
+
+  if (exitStatus !== 0) {
+    console.error("");
+    console.error(`Error: \`${actionLabel}\` failed (exit code ${exitStatus}).`);
+    if (runningPids.length > 0 || lockedDirs.length > 0) {
+      console.error(
+        `Why:   Running \`${pkgName}\` process(es)${pidInfo} may be locking installed native files (e.g. \`impit-node.*.node\`) on Windows.`,
+      );
+      console.error(
+        `Next:  Close your IDE / MCP client(s) or stop those processes, then re-run the command.`,
+      );
+    }
+    process.exit(exitStatus);
+  }
+
+  if (lockedDirs.length > 0) {
+    console.warn("");
+    console.warn(
+      `Note:  \`${actionLabel}\` completed, despite the \`npm warn cleanup\` / \`EPERM\` warning above.`,
+    );
+    console.warn(
+      `Why:   Running \`${pkgName}\` process(es)${pidInfo} still hold native \`.node\` files (such as \`impit-node.*.node\`) in memory, so Windows prevents npm from removing the previous temp folder(s):`,
+    );
+    for (const dirPath of lockedDirs) {
+      console.warn(`       - ${dirPath}`);
+    }
+    console.warn(
+      isUninstall
+        ? `Next:  Close or restart your IDE / MCP client(s) to release the file lock, then delete the leftover folder(s) above.`
+        : `Next:  Restart your IDE / MCP client(s) to load the updated \`${pkgName}\` version and release the file lock. Afterwards, you can safely delete the leftover folder(s) above.`,
+    );
+  } else if (runningPids.length > 0) {
+    console.log("");
+    console.log(
+      isUninstall
+        ? `Note:  Running \`${pkgName}\` process(es) detected${pidInfo}. Close or restart your IDE / MCP client(s) to stop using the removed package.`
+        : `Note:  Running \`${pkgName}\` process(es) detected${pidInfo}. Restart your IDE / MCP client(s) to load the updated version.`,
+    );
+  }
+}
+
 function formatBytes(bytes) {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} kB`;
@@ -102,7 +202,11 @@ function cmdPublish() {
     console.log("Packing tarball...");
     const info = packTo(tmpDir);
     console.log(`Installing ${info.filename} globally...`);
-    runNpm(["install", "-g", info.tarballPath]);
+    const installRes = runNpm(["install", "-g", info.tarballPath], { allowFailure: true });
+    if (installRes.status !== 0) {
+      reportPostActionNotices(pkg.name, `npm install -g ${info.filename}`, installRes.status ?? 1);
+      return;
+    }
 
     const globalPrefix = getGlobalPrefix();
     const binNames =
@@ -116,6 +220,8 @@ function cmdPublish() {
     if (binNames.length > 0) {
       console.log(`Global commands:   ${binNames.join(", ")}`);
     }
+
+    reportPostActionNotices(pkg.name, `npm install -g ${info.filename}`, 0);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -124,8 +230,17 @@ function cmdPublish() {
 function cmdUninstall() {
   const pkg = readPackageJson();
   console.log(`Uninstalling global package ${pkg.name}...`);
-  runNpm(["uninstall", "-g", pkg.name]);
+  const uninstallRes = runNpm(["uninstall", "-g", pkg.name], { allowFailure: true });
+  if (uninstallRes.status !== 0) {
+    reportPostActionNotices(pkg.name, `npm uninstall -g ${pkg.name}`, uninstallRes.status ?? 1, {
+      isUninstall: true,
+    });
+    return;
+  }
   console.log(`Uninstalled ${pkg.name} from global npm prefix.`);
+  reportPostActionNotices(pkg.name, `npm uninstall -g ${pkg.name}`, 0, {
+    isUninstall: true,
+  });
 }
 
 const command = process.argv[2];
