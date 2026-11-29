@@ -1,6 +1,6 @@
 {
   "name": "gemini-assistant",
-  "version": "0.1.0",
+  "version": "0.2.1",
   "description": "TypeScript CLI and MCP server integrating Gemini Web as an assistant for AI agents",
   "type": "module",
   "main": "dist/index.js",
@@ -17,6 +17,10 @@
     "dev": "tsc --watch",
     "test": "npm run build && tsc -p tsconfig.test.json && node --test tests/*.test.ts",
     "probe": "npm run build && node dist/index.js",
+    "bump": "npm version patch --no-git-tag-version && npm install",
+    "bump:patch": "npm version patch --no-git-tag-version && npm install",
+    "bump:minor": "npm version minor --no-git-tag-version && npm install",
+    "bump:major": "npm version major --no-git-tag-version && npm install",
     "local:pack": "node scripts/local-pkg.mjs pack",
     "local:publish": "node scripts/local-pkg.mjs publish",
     "local:uninstall": "node scripts/local-pkg.mjs uninstall"
