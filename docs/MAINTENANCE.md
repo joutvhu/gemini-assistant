@@ -1,0 +1,213 @@
+# Gemini Assistant — Architecture & Protocol Maintenance Guide
+
+This guide documents how `gemini-assistant` communicates with Gemini Web without a browser, which protocol invariants must be preserved, and how to diagnose and update the codebase whenever Google updates Gemini Web (`gemini.google.com`) or the Windows Gemini Desktop app.
+
+---
+
+## 1. Current Architecture & Entrypoints
+
+```text
+Unified Entrypoint: src/index.ts -> dist/index.js (bin: `gemini-assistant`)
+  ├── Library exports (`import ... from "gemini-assistant"`)
+  ├── CLI (`src/cli/index.ts`)
+  └── MCP stdio subcommand (`gemini-assistant mcp` -> `src/mcp/server.ts`, `src/mcp/format.ts`)
+  │
+  ▼
+GeminiAssistantClient (`src/core/client.ts`)
+  ├── Auth & Session Security (`src/core/auth/`):
+  │     ├── cookie-store.ts  — AES-256-GCM encrypted cookies; master key DPAPI-wrapped on Windows
+  │     ├── cdp-browser.ts   — Clean 2-phase Edge/Chrome login -> headless CDP cookie extraction
+  │     ├── sapisid.ts       — SAPISIDHASH / SAPISID1PHASH / SAPISID3PHASH header builder
+  │     └── rotate.ts        — `accounts.google.com/RotateCookies` under advisory file lock
+  ├── Transport (`src/core/transport/`):
+  │     ├── http-client.ts   — `Impit` (`browser: "chrome"`) with native `fetch` fallback + desktop UA
+  │     └── lock.ts          — Cross-process advisory locks (`rotate-cookies.lock`, `browser-refresh.lock`, `cookies-file.lock`, `sessions-store.lock`)
+  ├── Desktop Alignment (`src/core/config/paths.ts`):
+  │     └── Reads latest `%LOCALAPPDATA%\Google\Gemini\app-*\resources\app.asar` (`package.json`)
+  ├── Media & Watermark Cleanup (`src/core/media/`):
+  │     ├── image-download.ts — `=s0` & `?alr=yes` manual-redirect CDN downloader
+  │     └── watermark.ts     — Pure-TS `pngjs` self-calibrating reverse alpha-blending (auto-invoked on download)
+  └── Protocol Layer (`src/core/protocol/`):
+        ├── wiz-bootstrap.ts — `GET /app` -> `window.WIZ_global_data` + JS bundle URLs
+        ├── schema-sync.ts   — Auto-syncs RPC IDs, proto enums, and field maps keyed by `cfb2h`
+        ├── batchexecute.ts  — `GetUserStatus`, `ListConversations`, `ListConversationTurns`,
+        │                      `SearchConversations`, `UpdateConversation`, `DeleteConversation`,
+        │                      `CheckGxuBudget`, `CheckModeFeatureQuota`, `DownloadGeneratedImage` (`c8o8Fe`)
+        ├── upload.ts        — Scotty resumable attachment upload (`push.clients6.google.com/upload/`)
+        ├── stream-generate.ts — Active Pure-HTTP chat/tool/thinking/image turn execution
+        └── process-session.ts — WebChannel + Protobuf codec (requires BotGuard `f4`; reference/fallback)
+```
+
+### Build & Test Layout
+- **Single unified entrypoint**: `package.json` defines `"main": "dist/index.js"` and `"bin": { "gemini-assistant": "dist/index.js" }` (both CLI and `gemini-assistant mcp` run through this single file).
+- **Build pipeline (`scripts/build.mjs`)**: compiles TypeScript (`tsc`) and minifies `dist/` with `esbuild`.
+- **External tests (`tests/*.test.ts`)**: import from the single built entrypoint (`../dist/index.js`), are type-checked with `tsconfig.test.json` (`noEmit: true`), and run via `npm test` (`node --test tests/*.test.ts`). Do not place test files under `src/`.
+- **Local global packaging (`scripts/local-pkg.mjs`)**: `npm run local:pack`, `npm run local:publish`, `npm run local:uninstall`.
+
+### Local Persistent Data (`%LOCALAPPDATA%\gemini-assistant\` on Windows, `$XDG_DATA_HOME/gemini-assistant` or `~/.local/share/gemini-assistant` elsewhere)
+Override location with `GEMINI_ASSISTANT_HOME`.
+
+| File / Folder | Purpose |
+|---|---|
+| `master.key` | 32-byte AES key protected via Windows DPAPI `CurrentUser` (`raw` fallback with `0600` on non-Windows). |
+| `cookies.enc.json` | AES-256-GCM encrypted cookie jar (`__Secure-1PSID`, `__Secure-1PSIDTS`, `SAPISID`, etc.). |
+| `schema-cache.json` | Cached `GeminiSchema` (`buildLabel`, `rpcids`, `enums`, `protocol` field maps, `waaApiKey`). |
+| `sessions.json` | Local alias -> `conversationId` (`c_...`), `lastResponseId`, `lastChoiceId`, `lastModeId`, `turnCount`. |
+| `browser-profile/` | Isolated Chromium user-data-dir for two-phase `auth login`. |
+| `locks/` | Advisory lock files for concurrent agent invocations. |
+
+---
+
+## 2. Critical Protocol & Implementation Invariants
+
+### A. Bootstrap & Auth Detection (`src/core/protocol/wiz-bootstrap.ts`)
+- Authenticated `https://gemini.google.com/app` HTML **still contains** `accounts.google.com/ServiceLogin` links inside the account-switcher menu.
+- **Invariant**: Always parse `window.WIZ_global_data` and check `SNlM0e` **first**. Only treat `ServiceLogin` / `v3/signin` as unauthenticated when `WIZ_global_data` or `SNlM0e` is missing.
+- Important `WIZ_global_data` keys extracted:
+  - `SNlM0e` -> `at` (CSRF / `batchexecute` & `StreamGenerate` token)
+  - `cfb2h` -> `buildLabel` (`bl`, e.g. `boq_gemini-web-uiserver_...`) — also the cache key for `SchemaRegistry`
+  - `FdrFJe` -> `f.sid`
+  - `d2zJAe` -> `X-Goog-Api-Key`, `PI9WOb` -> `X-Server-Token`, `GK6dn` -> `paBaseUrl`
+  - `h1eoVe` -> Scotty `uploadUrl`, `qKIAYe` -> `Push-ID`, `Ylro7b` -> `X-Client-Pctx`
+  - `TuX5cc` -> `locale`, `S06Grb` -> `gaiaId`
+
+### B. Clean Two-Phase Browser Login (`src/core/auth/cdp-browser.ts`)
+- **Invariant**: Never pass `--remote-debugging-port` or automation flags while the user is signing in to Google, or Google blocks sign-in with *"This browser or app may not be secure"*.
+- Phase 1 launches clean Chrome/Edge on `browser-profile/` -> user signs in and closes the window -> Phase 2 starts headless `--remote-debugging-port=0` on the same profile to extract `HttpOnly` cookies via CDP `Network.getAllCookies`.
+
+### C. HTTP Transport & Cookie Persistence (`src/core/transport/http-client.ts`, `src/core/auth/cookie-store.ts`)
+- `BrowserHttpClient` uses `Impit` (`browser: "chrome"`) for Chrome TLS/HTTP2 impersonation, with native `fetch` fallback, and persists every `Set-Cookie` header back to `CookieStore` via `applySetCookies` (serialized under `cookies-file.lock`, reloading when `cookies.enc.json` `mtimeMs` changes so concurrent processes never overwrite newer cookies).
+- **Gotcha to watch**: If `impit` is upgraded or its cookie handling changes on Node/Windows, verify `status --rotate --json` (`RotateCookies` HTTP 200) and `GET /app` response size/presence of `SNlM0e`. If `Cookie` headers are ever dropped by `impit`, switching directly to native `fetch` immediately restores authenticated requests.
+
+### D. `GetUserStatus` (`otAQ7b`) & Mode / Policy Layout (`src/core/protocol/batchexecute.ts`)
+- `data[15]` (`userStatus.modesList`, 1-based field `16`): base mode list (`item[0]=id`, `item[1]=name`, `item[2]=subtitle`, `item[3]=capabilities`, `item[11|12]=description`, `item[17]=modeCategory`).
+- `data[17]` (`userStatus.accountCapabilities`, field `18`): numeric capability IDs for toolbox rules (`CAPABILITY_TOOL_RULES` in `src/mcp/format.ts`).
+- `data[19]` (`userStatus.tools`, field `20`): tool groups & default options.
+- `data[24][1]` (`userStatus.policyRoot`, field `25`): authoritative active-mode policy entries (`entry[0]` = `hdr`, `entry[1]` = `thinkingLevels`, `entry[2]` = default thinking level):
+  - `hdr[0]`=`id`, `hdr[1]`=`modeCategory`, `hdr[3]`=`modeVariantId` (overrides base `id` when present), `hdr[4]`=`shortTitle`, `hdr[12]`=`fullTitle`, `hdr[13]`=`capabilities`, `hdr[14]`=`lockTuple` (`[1, reason]` = locked).
+  - **Quirk 1**: Higher-tier modes (e.g. `Carbon` / `MODE_CATEGORY_ULTRA`) may be omitted from `data[24][1]` rather than having a `lockTuple`. When `policyParsed` is `true`, modes omitted from `data[24][1]` are marked `unlocked: false, lockReason: "not_in_account_policy"`.
+  - **Quirk 2**: Server sometimes reports `Auto` (`Tự động`) with `modeCategory = 6` (`MODE_CATEGORY_FLASH_LITE`), so `MODE_CATEGORY_FLASH_LITE` maps to `"flash-lite"`, never `"fast"` (avoiding stealing `"fast"` from `4 Hydrogen`).
+  - **Quirk 3**: Mode alias inference (`inferAliases`) matches `modeCategoryName` and whole words in `name` only — never `description`.
+
+### E. Generation (`StreamGenerate` vs `v1/processSession`)
+- `v1/processSession` requires a per-turn BotGuard/WAA token (`f4` via `waa-pa.clients6.google.com/$rpc/google.internal.waa.v1.Waa/Create`).
+- `BardFrontendService.StreamGenerate` (`src/core/protocol/stream-generate.ts`) works **100% Pure HTTP** without BotGuard:
+  - Mode selection uses header `x-goog-ext-525001261-bin` (Base64 protobuf whose field numbers are auto-synced from the live bundle into `schema.protocol.ext525001261`).
+  - `innerReq` carries `[prompt, 0, null, attachmentItems, null, null, 0]`, `[locale]`, `[conversationId, responseId, choiceId]`, plus sparse proto-indexed fields (`featureModes`, `requestedModeCategory`, `thinkingLevel`) from `schema.protocol.streamGenerateReq`.
+  - Continuing **any** conversation (`ask({ session })`) calls `ListConversationTurns` (`hNvQHb`, `limit: 1`) first to sync the latest `responseId` and `choiceId` from the server so turns added via Web/Mobile/Desktop never cause silent branching (falling back to `sessions.json` cursors only if the fetch fails and local cursors already exist).
+
+### F. Caching, Proactive Cookie Rotation & Auto-Recovery (`src/core/client.ts`)
+- `wizCache` and `modesCache` use a 15-minute TTL (`CACHE_TTL_MS`) and are invalidated on `login`, `importCookies`, `logout`, `syncSchema`, and `rotateCookies` (which clears `wizCache`).
+- **Proactive rotation (`shouldProactivelyRotate`)**: `ensureBootstrap` proactively calls `rotateGoogleCookies(..., { ifDueOnly: true })` whenever `__Secure-1PSIDRTS` (Google's 600s rotation token) is within 60s of expiry or >9 minutes have passed since the last cookie store update.
+- **Two-tier `withAutoRecovery` on `AuthRequiredError`**:
+  1. Tier 1: calls `rotateGoogleCookies` + `ensureBootstrap(true)`.
+  2. Tier 2: if Tier 1 still throws `AuthRequiredError` (e.g., `__Secure-1PSIDTS` went stale), silently launches headless Chromium on `browser-profile/` (`refreshCookiesWithBrowserProfile` under `browser-refresh.lock`) so `accounts.google.com` refreshes cookies via long-lived `LSID`/`__Host-1PLSID` without user interaction (set `GEMINI_NO_BROWSER_REFRESH=1` to disable).
+- When `idempotent` is `true` (the default), `withAutoRecovery` also catches `ProtocolDriftError`, forces `SchemaRegistry.syncForBootstrap(..., { force: true })`, and retries once.
+- Non-idempotent steps in `ask()` (`uploadLocalFile` and `runStreamGenerateTurn`) pass `{ idempotent: false }`, so they recover from `AuthRequiredError` but never auto-retry `ProtocolDriftError` (preventing duplicate prompt submissions).
+
+### G. Image Generation, `c8o8Fe` 2x Upscale, `gg-dl` Download & Watermark Removal (`src/core/protocol/stream-generate.ts`, `batchexecute.ts`, `src/core/media/`)
+- **Image payload shapes (`cand[12]`)**: Intermediate `StreamGenerate` frames emit `cand[12][7][0]` (array), while final frames switch to dict/object `cand[12][0]["8"]`. In `metaTuple` (`inner[3]`), the `c8o8Fe` download token (`"$..."`) sits at index `5` (`metaTuple[5]`), not index `4` (`null`).
+- **`c8o8Fe` (`DownloadGeneratedImage`) 2x upscale**: Requires passing the exact placeholder URL from the response (`http://googleusercontent.com/image_generation_content/...`), `token`, `conversationId`, `responseId`, and `choiceId`; hardcoding `/0` triggers `BardErrorInfo` `1003`.
+- **In-band `BardErrorInfo`**: In `wrb.fr` error frames (`entry[5]` or `root[5]`), `errArr[0]` is the gRPC code (e.g. `3`), while the actual Bard error code (`1003`, `1037`, `9`, `13`, `1052`) is nested at `errArr[2][0][1][0]`.
+- **`gg-dl` download (`src/core/media/image-download.ts`)**: `impit` with `redirect: "follow"` fails with HTTP 403 across `lh3.googleusercontent.com/gg-dl` -> `work.fife.usercontent.google.com/rd-gg-dl` -> `lh3.googleusercontent.com/rd-gg-dl`; `downloadGeminiImage` uses `redirect: "manual"`, forces `=s0` for native full resolution (avoiding 512px thumbnails), appends `?alr=yes`, and handles `text/plain` redirect URLs.
+- **Watermark removal (`src/core/media/watermark.ts`)**: Pure-TS `pngjs` self-calibrating reverse alpha-blending automatically runs on downloaded PNGs (`48px` at margins `[96, 32]` for 1x, `96px` at margins `[192, 64]` for `c8o8Fe` 2x, with ghost-reversion self-check).
+
+---
+
+## 3. Troubleshooting Symptom Matrix
+
+| Symptom | Likely Cause | Files to Check |
+|---|---|---|
+| `Missing SNlM0e` / `AuthRequiredError` after valid login | Cookies expired, `RotateCookies` + `browser-profile/` refresh failed, or `Cookie` header stripped by HTTP client | `wiz-bootstrap.ts`, `rotate.ts`, `cdp-browser.ts`, `http-client.ts` |
+| `ProtocolDriftError: No wrb.fr frame` or RPC `errorCode` (`1003`/`1037`/`1052`) | Google changed an `rpcid`, quota exceeded (`1037`), invalid placeholder/token (`1003`), or bundle keys outside `SchemaSync` | `schema-sync.ts`, `batchexecute.ts`, `stream-generate.ts` |
+| Image saved as 512px thumbnail or download returns HTTP 403 / HTML | Missing `=s0` / `?alr=yes`, `redirect: "manual"` broken, or `c8o8Fe` payload/placeholder shifted | `image-download.ts`, `batchexecute.ts`, `stream-generate.ts` |
+| Watermark not removed or ghost artifact on PNG | Anchor margin/size shifted or `upscaled2x` hint mismatch | `watermark.ts`, `image-download.ts` |
+| `modes` / `capabilities` missing modes, wrong lock status, or wrong `thinkingLevels` | `GetUserStatus` field indices or `policyRoot` tuple shifted | `schema-sync.ts`, `batchexecute.ts` |
+| `ask` fails with `ProtocolDriftError` / HTTP 400 or missing `thoughts`/`images` | `StreamGenerate` `innerReq` / response indices shifted, or `ext-525001261` field map drifted | `schema-sync.ts`, `stream-generate.ts`, `process-session.ts` |
+| `uploadLocalFile` fails (`X-Goog-Upload-URL` missing or 401/403) | Scotty headers (`X-Tenant-Id`, `Push-ID` `qKIAYe`, `X-Client-Pctx` `Ylro7b`) changed | `upload.ts`, `wiz-bootstrap.ts` |
+| `rename` or `delete` fails | `MUAZcd` (`UpdateConversation`) or `GzXR5e`/`BU8M4c` payload changed | `batchexecute.ts` |
+| Desktop UA outdated | Gemini Windows Desktop updated Electron/Chromium or `package.json` version | `src/core/config/paths.ts` |
+
+---
+
+## 4. How to Re-Investigate & Update When Gemini Web Changes
+
+### Step 1: Run Built-In Diagnostics (No Code Edits Needed First)
+
+```powershell
+# Check auth, cookie rotation, desktop app detection, and active buildLabel
+node dist/index.js status --rotate --json
+
+# Force download the live JS bundle and re-extract RPC IDs, enums, and proto field maps
+node dist/index.js sync-schema --json
+
+# Inspect parsed modes, lock states, thinking levels, tools, and budgets
+node dist/index.js capabilities --refresh --json
+```
+
+Inspect `%LOCALAPPDATA%\gemini-assistant\schema-cache.json` to compare newly discovered values against `BASELINE_RPCIDS`, `BASELINE_ENUMS`, and `BASELINE_PROTOCOL` in `src/core/protocol/schema-sync.ts`.
+
+---
+
+### Step 2: Fetch Live HTML + JS Bundle Directly (Even Without Browser)
+`GET https://gemini.google.com/app` returns `WIZ_global_data` and the `boq-gemini-web-uiserver` script URLs (`m=_b`, `m=vLefie`) even without auth cookies. You can fetch and inspect the latest minified JS bundle directly with Node/PowerShell or inspect it via REA.
+
+#### Proven Unobfuscated Anchors in the Live `BardChatUi` JS Bundle
+Because Google's Closure Compiler minifies variable/property names but preserves literal strings and public option keys, search the `m=vLefie` bundle for these stable anchors:
+
+| What You Need | Stable Search Anchor in JS Bundle | What to Verify / Update |
+|---|---|---|
+| **All RPC IDs** | `"/BardFrontendService.` | Look around each match (`{kc:"<rpcid>",rc:... "/BardFrontendService.<Method>"}`). Update `extractRpcIdsFromBundle` if property keys (`kc`) change. |
+| **Header `525001261` fields** | `b.modeVariantId)` and `525001261` | Literal keys `modeId`, `locale`, `isTemporaryChat`, `modeCategory`, `thinkingLevel`, `hub`, `modeVariantId`, `routingVariantId`, `requestSource` sit next to their jspb field setters. Note: scope `locale` strictly to `b.locale` (`field 7`); unrelated classes define `setLocale` at `field 4`. |
+| **`StreamGenerateRequest` fields** | `.thinkingLevel` and `.requestedModeCategory` | Verify proto field numbers (`81` -> index `80`, `80` -> index `79`, `56` -> index `55`) in `BASELINE_PROTOCOL.streamGenerateReq`. |
+| **Enums (`FeatureMode`, `ThinkingLevel`, `ModeCategory`)** | `"assistant.lamda.FeatureMode"`, `THINKING_LEVEL_UNSPECIFIED`, `MODE_CATEGORY_UNSPECIFIED` | Parse balanced `[...]` from `"assistant.lamda.FeatureMode"` (there are 70+ entries; never fixed-slice). |
+| **`GetUserStatus` response layout** | `"GetUserStatus"` (e.g. `.pipe(_.kD("GetUserStatus")`) | Inside its handler, verify `modesList` (`field 16`), `accountCapabilities` (`field 18`), `tools` (`field 20`), and `policyRoot` (`field 25` — the variable passed alongside `modesVar`, not earlier `field 22`). Note: minified Closure helpers like `_.kD`, `_.Ng`, `_.Jf`, `_.eg`, `_.l` in `extractProtocolFromBundle` can be renamed across builds and are the first regexes to check if auto-sync stops extracting field maps. |
+| **Scotty upload headers** | `bard-storage` and `X-Goog-Upload-Protocol` | Check `upload.ts` headers and `WIZ_global_data` keys (`h1eoVe`, `qKIAYe`, `Ylro7b`). |
+| **Conversation list / turns / rename / delete** | `BardFrontendService.ListConversations`, `ListConversationTurns`, `UpdateConversation`, `BatchDeleteConversations` | Verify array payload & response tuple indices in `batchexecute.ts` (note: minified helper names like `_.mue=function` vary per build, so anchor on the `/BardFrontendService.<Method>` strings first). |
+
+---
+
+### Step 3: Capture a Live HAR & Inspect with REA
+When runtime network payloads change (e.g. `StreamGenerate` response shape, `v1/processSession` protobufs, or cookie rotation):
+
+1. Open `https://gemini.google.com/app` in Chrome/Edge -> DevTools (`F12`) -> **Network** -> enable **Preserve log** -> clear log.
+2. Reproduce the failing action (reload `/app`, switch modes/thinking level, attach a file, send a prompt, list/open/rename/delete a chat).
+3. **Export HAR (sanitized)** (never commit `.har` files; `*.har` is in `.gitignore`).
+4. Analyze with REA (`rea inspect-web-network-capture <path> har --max-input-bytes 250000000 --max-reply-bytes 500000000 --detail summary --evidence_output <out.json> --json`) or extract the `batchexecute` / `StreamGenerate` / `vLefie` JS entries from the HAR.
+
+---
+
+### Step 4: Inspect Updated Windows Gemini Desktop App (with REA)
+When `%LOCALAPPDATA%\Google\Gemini\app-<version>` updates:
+
+```powershell
+$appDir = Get-ChildItem "$env:LOCALAPPDATA\Google\Gemini" -Directory -Filter "app-*" | Sort-Object Name | Select-Object -Last 1
+rea extract-artifact (Join-Path $appDir.FullName "resources\app.asar") --output-root "$env:TEMP\gemini-asar" --integrity-policy record-and-continue --json
+```
+
+Check:
+- `package.json` -> `version` and `devDependencies.electron` (update `DEFAULT_CHROME_MAJOR` / `DEFAULT_CHROME_FULL` in `src/core/config/paths.ts` if Chromium major bumped).
+- `src/main.js` -> `GeminiWindowsApp` User-Agent template (`function Ac(`) and `window.WIZ_global_data` key usage.
+
+---
+
+## 5. Post-Fix Verification Checklist
+
+```powershell
+# 1. Build + compile & run all external tests in tests/
+npm test
+
+# 2. Verify live protocol & capabilities
+node dist/index.js status --rotate --json
+node dist/index.js sync-schema --json
+node dist/index.js capabilities --refresh --json
+
+# 3. Verify E2E chat, mode switching, session continuation, and cleanup
+node dist/index.js ask "Reply only: OK" --mode fast --alias maint-test --json
+node dist/index.js ask "2+2=?" --session maint-test --mode thinking --thoughts --json
+node dist/index.js sessions show maint-test --json
+node dist/index.js sessions rename maint-test "Maint Test" --json
+node dist/index.js sessions delete maint-test --json
+```
+
+Also verify the MCP stdio server handshake (`gemini-assistant mcp` / `node dist/index.js mcp`) exposes all expected tools cleanly before finishing.

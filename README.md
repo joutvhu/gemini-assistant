@@ -6,8 +6,9 @@ TypeScript CLI and MCP (Model Context Protocol) server that exposes Gemini Web a
 
 - **Desktop Profile Alignment (`src/core/config/paths.ts`)**: Reads the locally installed official Gemini Windows desktop client (`%LOCALAPPDATA%\Google\Gemini\app-*\resources\app.asar`) to keep `User-Agent` and client version aligned across Omaha updates.
 - **Encrypted Cookie Store (`src/core/auth/cookie-store.ts`)**: Stores Google session cookies locally in `%LOCALAPPDATA%\gemini-assistant\cookies.enc.json` using AES-256-GCM with a master key protected by Windows DPAPI.
-- **Browser-Free HTTP + TLS Impersonation (`src/core/transport/http-client.ts`)**: Uses `impit` (`browser: "chrome"`) with cross-process file locking (`lock.ts`) and `accounts.google.com/RotateCookies` refresh (`rotate.ts`).
-- **Auto-Syncing Protocol Schema (`src/core/protocol/wiz-bootstrap.ts`, `schema-sync.ts`)**: Extracts `WIZ_global_data` (`SNlM0e`, `cfb2h`, `FdrFJe`, `d2zJAe`, `PI9WOb`) from `https://gemini.google.com/app` and caches `BardFrontendService` RPC IDs keyed by `cfb2h` build label, automatically re-syncing from the live `boq-gemini-web-uiserver` JS bundle when Google deploys updates.
+- **Browser-Free HTTP + TLS Impersonation (`src/core/transport/http-client.ts`)**: Uses `impit` (`browser: "chrome"`) with cross-process file locking (`lock.ts`), proactive `accounts.google.com/RotateCookies` refresh (`rotate.ts`), and silent headless `browser-profile/` fallback recovery (`cdp-browser.ts`).
+- **Auto-Syncing Protocol Schema (`src/core/protocol/wiz-bootstrap.ts`, `schema-sync.ts`)**: Extracts `WIZ_global_data` (`SNlM0e`, `cfb2h`, `FdrFJe`, `d2zJAe`, `PI9WOb`) from `https://gemini.google.com/app` (with `/faq` fallback) and caches `BardFrontendService` RPC IDs keyed by `cfb2h` build label, automatically re-syncing from the live `boq-gemini-web-uiserver` JS bundle when Google deploys updates.
+- **Image Generation, 2x Upscaling & Watermark Cleanup (`src/core/media/`)**: Parses generated image tokens/placeholders, upgrades via `DownloadGeneratedImage` (`c8o8Fe`) when available, downloads full-resolution `=s0?alr=yes` PNGs with manual redirect handling, and automatically removes the Gemini sparkle watermark via pure-TypeScript `pngjs` reverse alpha-blending.
 - **Multi-Mode & Session Continuity**:
   - `otAQ7b` (`GetUserStatus`) dynamically fetches available modes (`auto`, `fast`, `thinking`, `pro`, or raw `modeId`), lock states, thinking levels, and tool groups.
   - `BardFrontendService.StreamGenerate` (`RxAFq`) handles Pure-HTTP chats, mode/thinking switching, tool triggers (`search`, `canvas`, `image`, `deep_research`, etc.), attachments (`upload.ts`), and continuing existing conversations (`conversationId`).
@@ -45,8 +46,9 @@ npm run local:uninstall
 # Opens Edge/Chrome via CDP to sign in and capture Google session cookies
 gemini-assistant auth login
 
-# Or import cookies from a JSON file or Cookie header
+# Or import cookies from a JSON array, Netscape cookies.txt, or Cookie header
 gemini-assistant auth import --file cookies.json
+gemini-assistant auth import --file cookies.txt
 ```
 
 ### 2. Verify & Sync
@@ -107,3 +109,13 @@ Exposed MCP tools:
 - `gemini_rename_session`
 - `gemini_delete_session`
 - `gemini_sync_schema`
+
+### 5. Environment Variables
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `GEMINI_ASSISTANT_HOME` | `%LOCALAPPDATA%\gemini-assistant` (Win) / `~/.local/share/gemini-assistant` | Override local state/cookie/schema directory |
+| `GEMINI_ACCOUNT_INDEX` | `0` | Default Google multi-account index (`-a, --account` overrides) |
+| `GEMINI_IMAGES_DIR` | `~/Pictures/gemini` | Default output directory for saved images (`image` / `ask --save-images`) |
+| `GEMINI_STREAM_TIMEOUT_MS` | `180000` (`420000` for heavy tools / `deep_think`) | Override `StreamGenerate` timeout in milliseconds |
+| `GEMINI_NO_BROWSER_REFRESH` | unset | Set to `1` to disable silent headless `browser-profile/` cookie recovery |
