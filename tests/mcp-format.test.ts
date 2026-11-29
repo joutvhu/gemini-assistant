@@ -317,3 +317,92 @@ test("parseSearchConversationsResponse and buildUpdateConversationTitlePayload m
   assert.equal(parsed[1].title, "Quick Check");
   assert.equal(parsed[1].snippet, undefined);
 });
+
+test("formatMcpAskResponse and formatMcpSessionHistory format media[] and pending status cleanly", () => {
+  const pendingOut = formatMcpAskResponse({
+    conversationId: "c_vid1",
+    responseId: "r_vid1",
+    mode: { id: "8c46e95b1a07cecc", name: "Tự động" },
+    tool: { name: "video", featureModeId: 11 },
+    turnCount: 1,
+    status: "pending",
+    pendingTask: {
+      type: "video_generation",
+      statusText: "I'm generating your video.",
+      statusCode: 1,
+    },
+    answer: "I'm generating your video.",
+    artifacts: [],
+    isNewSession: true,
+  });
+  assert.equal(pendingOut.status, "pending");
+  assert.deepEqual(pendingOut.pendingTask, {
+    type: "video_generation",
+    statusText: "I'm generating your video.",
+    statusCode: 1,
+  });
+
+  const musicOut = formatMcpAskResponse({
+    conversationId: "c_mus1",
+    responseId: "r_mus1",
+    mode: { id: "8c46e95b1a07cecc", name: "Tự động" },
+    tool: { name: "music", featureModeId: 21 },
+    turnCount: 1,
+    status: "completed",
+    answer: "Here is your track!",
+    artifacts: [],
+    media: [
+      {
+        kind: "audio",
+        url: "https://lh3.googleusercontent.com/gg/audio=m140",
+        downloadUrl: "https://contribution.usercontent.google.com/download?c=1",
+        filename: "track.mp3",
+        mimeType: "audio/mpeg",
+        durationSec: 75.4,
+        byteSize: 1779446,
+        localPath: "C:\\Music\\gemini\\track.mp3",
+        token: "$SecretToken",
+        placeholder: "http://googleusercontent.com/generated_music_content/0",
+        title: "Raindrops",
+        genre: "Lo-fi",
+        moods: ["Calm"],
+      },
+    ],
+    isNewSession: true,
+  });
+  assert.equal("status" in musicOut, false);
+  const formattedMedia = musicOut.media as Record<string, unknown>[];
+  assert.equal(formattedMedia.length, 1);
+  assert.equal(formattedMedia[0].url, "https://contribution.usercontent.google.com/download?c=1");
+  assert.equal("token" in formattedMedia[0], false);
+  assert.equal("placeholder" in formattedMedia[0], false);
+  assert.equal(formattedMedia[0].title, "Raindrops");
+
+  const histOut = formatMcpSessionHistory({
+    conversationId: "c_vid1",
+    nextCursor: null,
+    turns: [
+      {
+        conversationId: "c_vid1",
+        responseId: "r_vid1",
+        prompt: "Rain pond",
+        responseText: "Your video is ready!",
+        media: [
+          {
+            kind: "video",
+            url: "https://lh3.googleusercontent.com/gg/vid",
+            downloadUrl: "https://contribution.usercontent.google.com/download?c=2",
+            filename: "video.mp4",
+            mimeType: "video/mp4",
+            width: 1280,
+            height: 720,
+            durationSec: 10.027,
+            byteSize: 6144063,
+          },
+        ],
+      },
+    ],
+  });
+  const histTurns = histOut.turns as Record<string, unknown>[];
+  assert.equal((histTurns[0].media as Record<string, unknown>[])[0].width, 1280);
+});

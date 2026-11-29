@@ -9,6 +9,10 @@ import type {
   GeminiMode,
   RemoteConversation,
 } from "../core/protocol/batchexecute.js";
+import type {
+  GeneratedImage,
+  GeneratedMedia,
+} from "../core/protocol/process-session.js";
 import type { GeminiSchema } from "../core/protocol/schema-sync.js";
 
 const KNOWN_MODE_NAMES: Record<string, string> = {
@@ -278,6 +282,41 @@ export function formatMcpSessionsList(
   };
 }
 
+function formatMcpImageItem(img: GeneratedImage): Record<string, unknown> {
+  return {
+    url: img.url,
+    ...(img.localPath ? { localPath: img.localPath } : {}),
+    ...(img.filename ? { filename: img.filename } : {}),
+    ...(img.mimeType ? { mimeType: img.mimeType } : {}),
+    ...(img.width !== undefined ? { width: img.width } : {}),
+    ...(img.height !== undefined ? { height: img.height } : {}),
+    ...(img.byteSize !== undefined ? { byteSize: img.byteSize } : {}),
+    ...(img.upscaled2x !== undefined ? { upscaled2x: img.upscaled2x } : {}),
+    ...(img.watermarkRemoved !== undefined
+      ? { watermarkRemoved: img.watermarkRemoved }
+      : {}),
+    ...(img.watermarkError ? { watermarkError: img.watermarkError } : {}),
+  };
+}
+
+function formatMcpMediaItem(m: GeneratedMedia): Record<string, unknown> {
+  return {
+    kind: m.kind,
+    url: m.downloadUrl ?? m.url,
+    ...(m.localPath ? { localPath: m.localPath } : {}),
+    ...(m.filename ? { filename: m.filename } : {}),
+    ...(m.mimeType ? { mimeType: m.mimeType } : {}),
+    ...(m.width !== undefined ? { width: m.width } : {}),
+    ...(m.height !== undefined ? { height: m.height } : {}),
+    ...(m.durationSec !== undefined ? { durationSec: m.durationSec } : {}),
+    ...(m.byteSize !== undefined ? { byteSize: m.byteSize } : {}),
+    ...(m.title ? { title: m.title } : {}),
+    ...(m.subtitle ? { subtitle: m.subtitle } : {}),
+    ...(m.genre ? { genre: m.genre } : {}),
+    ...(m.moods && m.moods.length > 0 ? { moods: m.moods } : {}),
+  };
+}
+
 export function formatMcpSessionHistory(
   res: {
     conversationId: string;
@@ -296,6 +335,13 @@ export function formatMcpSessionHistory(
         prompt: t.prompt,
         answer: t.responseText,
         ...(mode ? { mode } : {}),
+        ...(t.pendingTask ? { pendingTask: t.pendingTask } : {}),
+        ...(t.images && t.images.length > 0
+          ? { images: t.images.map(formatMcpImageItem) }
+          : {}),
+        ...(t.media && t.media.length > 0
+          ? { media: t.media.map(formatMcpMediaItem) }
+          : {}),
       };
     }),
     ...(res.nextCursor ? { nextCursor: res.nextCursor } : {}),
@@ -330,26 +376,16 @@ export function formatMcpAskResponse(res: AskResponse): Record<string, unknown> 
       ? { attachments: res.attachments }
       : {}),
     turnCount: res.turnCount,
+    ...(res.status === "pending" ? { status: res.status } : {}),
+    ...(res.pendingTask ? { pendingTask: res.pendingTask } : {}),
     answer: res.answer,
     ...(res.thoughts ? { thoughts: res.thoughts } : {}),
     ...(res.artifacts.length > 0 ? { artifacts: res.artifacts } : {}),
     ...(res.images && res.images.length > 0
-      ? {
-          images: res.images.map((img) => ({
-            url: img.url,
-            ...(img.localPath ? { localPath: img.localPath } : {}),
-            ...(img.filename ? { filename: img.filename } : {}),
-            ...(img.mimeType ? { mimeType: img.mimeType } : {}),
-            ...(img.width !== undefined ? { width: img.width } : {}),
-            ...(img.height !== undefined ? { height: img.height } : {}),
-            ...(img.byteSize !== undefined ? { byteSize: img.byteSize } : {}),
-            ...(img.upscaled2x !== undefined ? { upscaled2x: img.upscaled2x } : {}),
-            ...(img.watermarkRemoved !== undefined
-              ? { watermarkRemoved: img.watermarkRemoved }
-              : {}),
-            ...(img.watermarkError ? { watermarkError: img.watermarkError } : {}),
-          })),
-        }
+      ? { images: res.images.map(formatMcpImageItem) }
+      : {}),
+    ...(res.media && res.media.length > 0
+      ? { media: res.media.map(formatMcpMediaItem) }
       : {}),
   };
 }

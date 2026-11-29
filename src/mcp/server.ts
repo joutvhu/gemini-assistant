@@ -298,14 +298,26 @@ export function createGeminiMcpServer(accountIndex = 0): McpServer {
           .boolean()
           .optional()
           .describe("Download generated images locally (with 2x upscale and watermark removal by default)"),
+        saveMedia: z
+          .boolean()
+          .optional()
+          .describe("Download generated audio/video files locally (for tool=music or tool=video)"),
+        includeVisualizerVideo: z
+          .boolean()
+          .optional()
+          .describe("When saving music, also download the MP4 visualizer video alongside the MP3 audio"),
+        wait: z
+          .boolean()
+          .optional()
+          .describe("Poll async generation tasks (such as video) until finished (default true)"),
         outputDir: z
           .string()
           .optional()
-          .describe("Directory to save downloaded images when saveImages is true"),
+          .describe("Directory to save downloaded images/media when saveImages or saveMedia is true"),
         outputPath: z
           .string()
           .optional()
-          .describe("Explicit file path for a downloaded image when saveImages is true"),
+          .describe("Explicit file path for a downloaded image/media when saveImages or saveMedia is true"),
         upscale2x: z
           .boolean()
           .optional()
@@ -319,7 +331,7 @@ export function createGeminiMcpServer(accountIndex = 0): McpServer {
           .int()
           .positive()
           .optional()
-          .describe("Override stream timeout in milliseconds"),
+          .describe("Override stream/polling timeout in milliseconds"),
       },
       annotations: {
         readOnlyHint: false,
@@ -339,6 +351,9 @@ export function createGeminiMcpServer(accountIndex = 0): McpServer {
       systemInstruction,
       includeThoughts,
       saveImages,
+      saveMedia,
+      includeVisualizerVideo,
+      wait,
       outputDir,
       outputPath,
       upscale2x,
@@ -357,6 +372,9 @@ export function createGeminiMcpServer(accountIndex = 0): McpServer {
           systemInstruction,
           includeThoughts,
           saveImages,
+          saveMedia,
+          includeVisualizerVideo,
+          wait,
           outputDir,
           outputPath,
           upscale2x,
@@ -430,6 +448,132 @@ export function createGeminiMcpServer(accountIndex = 0): McpServer {
     async (args) => {
       try {
         const result = await client.generateImage(args);
+        return toJsonResult(formatMcpAskResponse(result));
+      } catch (err) {
+        return toToolError(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    "gemini_generate_music",
+    {
+      title: "Generate Music with Gemini",
+      description:
+        "Generate a music track with Gemini Web (Lyria) and download the audio MP3 locally (plus optional MP4 visualizer video).",
+      inputSchema: {
+        prompt: z
+          .string()
+          .min(1)
+          .describe("Natural-language music prompt (genre, mood, instruments, lyrics/instrumental, duration)"),
+        files: z
+          .array(z.string().min(1))
+          .optional()
+          .describe("Optional local reference file paths"),
+        session: z
+          .string()
+          .optional()
+          .describe("Existing conversationId (c_...) or local alias to continue"),
+        mode: z
+          .string()
+          .optional()
+          .describe("Optional mode alias or ID"),
+        alias: z
+          .string()
+          .optional()
+          .describe("Optional local alias for this session"),
+        outputPath: z
+          .string()
+          .optional()
+          .describe("Optional explicit output file path for the saved audio file"),
+        outputDir: z
+          .string()
+          .optional()
+          .describe("Optional output directory (defaults to ~/Music/gemini or GEMINI_MUSIC_DIR)"),
+        includeVisualizerVideo: z
+          .boolean()
+          .optional()
+          .describe("Also download the generated MP4 visualizer video alongside the MP3 (default false)"),
+        timeoutMs: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe("Override stream/download timeout in milliseconds"),
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    async (args) => {
+      try {
+        const result = await client.generateMusic(args);
+        return toJsonResult(formatMcpAskResponse(result));
+      } catch (err) {
+        return toToolError(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    "gemini_generate_video",
+    {
+      title: "Generate Video with Gemini",
+      description:
+        "Generate a video with Gemini Web (Veo), poll until rendering completes (unless wait=false), and download the resulting MP4 locally.",
+      inputSchema: {
+        prompt: z
+          .string()
+          .min(1)
+          .describe("Natural-language video prompt (scene, motion, lighting, aspect ratio)"),
+        files: z
+          .array(z.string().min(1))
+          .optional()
+          .describe("Optional local reference image/video paths for image-to-video"),
+        session: z
+          .string()
+          .optional()
+          .describe("Existing conversationId (c_...) or local alias to continue"),
+        mode: z
+          .string()
+          .optional()
+          .describe("Optional mode alias or ID"),
+        alias: z
+          .string()
+          .optional()
+          .describe("Optional local alias for this session"),
+        outputPath: z
+          .string()
+          .optional()
+          .describe("Optional explicit output file path for the saved MP4"),
+        outputDir: z
+          .string()
+          .optional()
+          .describe("Optional output directory (defaults to ~/Videos/gemini or GEMINI_VIDEOS_DIR)"),
+        wait: z
+          .boolean()
+          .optional()
+          .describe("Wait and poll until video generation completes (default true; if false, returns pending session ID)"),
+        timeoutMs: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe("Override polling/download timeout in milliseconds (default 420000)"),
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: false,
+        openWorldHint: true,
+      },
+    },
+    async (args) => {
+      try {
+        const result = await client.generateVideo(args);
         return toJsonResult(formatMcpAskResponse(result));
       } catch (err) {
         return toToolError(err);

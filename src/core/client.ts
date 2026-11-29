@@ -18,9 +18,12 @@ import {
   DesktopProfileInfo,
   getDataDir,
   getImagesDir,
+  getMusicDir,
+  getVideosDir,
   readInstalledDesktopProfile,
 } from "./config/paths.js";
 import { downloadGeminiImage } from "./media/image-download.js";
+import { downloadGeminiMedia } from "./media/media-download.js";
 import {
   detectWatermark,
   removeWatermark,
@@ -48,6 +51,8 @@ import {
 import {
   GeneratedArtifact,
   GeneratedImage,
+  GeneratedMedia,
+  PendingGenerationTask,
   ProcessSessionResult,
 } from "./protocol/process-session.js";
 import { runStreamGenerateTurn } from "./protocol/stream-generate.js";
@@ -65,6 +70,21 @@ import {
 import { BrowserHttpClient } from "./transport/http-client.js";
 
 const CACHE_TTL_MS = 15 * 60 * 1000;
+
+function inferMediaExtension(item: GeneratedMedia): string {
+  if (item.filename) {
+    const ext = path.extname(item.filename).toLowerCase();
+    if (ext) return ext;
+  }
+  const mime = (item.mimeType ?? "").toLowerCase();
+  if (mime.includes("audio/mpeg")) return ".mp3";
+  if (mime.includes("audio/mp4")) return ".m4a";
+  if (mime.includes("audio/wav")) return ".wav";
+  if (mime.includes("video/webm")) return ".webm";
+  if (mime.includes("video/mp4")) return ".mp4";
+  if (mime.includes("image/gif")) return ".gif";
+  return item.kind === "audio" ? ".mp3" : ".mp4";
+}
 
 export interface MergedSessionItem {
   conversationId: string;
@@ -87,6 +107,9 @@ export interface AskOptions {
   alias?: string;
   includeThoughts?: boolean;
   saveImages?: boolean;
+  saveMedia?: boolean;
+  includeVisualizerVideo?: boolean;
+  wait?: boolean;
   outputDir?: string;
   outputPath?: string;
   upscale2x?: boolean;
@@ -107,6 +130,30 @@ export interface GenerateImageOptions {
   timeoutMs?: number;
 }
 
+export interface GenerateMusicOptions {
+  prompt: string;
+  files?: string[];
+  session?: string;
+  mode?: string;
+  alias?: string;
+  outputDir?: string;
+  outputPath?: string;
+  includeVisualizerVideo?: boolean;
+  timeoutMs?: number;
+}
+
+export interface GenerateVideoOptions {
+  prompt: string;
+  files?: string[];
+  session?: string;
+  mode?: string;
+  alias?: string;
+  outputDir?: string;
+  outputPath?: string;
+  wait?: boolean;
+  timeoutMs?: number;
+}
+
 export interface AskResponse {
   conversationId: string;
   responseId: string;
@@ -117,10 +164,13 @@ export interface AskResponse {
   attachments?: { filename: string; mimeType: string; size: number }[];
   alias?: string;
   turnCount: number;
+  status?: "completed" | "pending";
+  pendingTask?: PendingGenerationTask;
   answer: string;
   thoughts?: string;
   artifacts: GeneratedArtifact[];
   images?: GeneratedImage[];
+  media?: GeneratedMedia[];
   isNewSession: boolean;
 }
 
@@ -765,6 +815,60 @@ export class GeminiAssistantClient {
       throw new Error("Server did not return a conversationId.");
     }
 
+    // Handle asynchronous tool jobs (e.g. video_generation) by polling ListConversationTurns
+    let finalPendingTask = result.pendingTask;
+    if (finalPendingTask && options.wait !== false) {
+      const deadline = Date.now() + (options.timeoutMs ?? 420_000);
+      let delayMs = 3_000;
+      let consecutiveErrors = 0;
+
+      while (Date.now() < deadline) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        await new Promise((r) => setTimeout(r, Math.min(delayMs, remaining)));
+        delayMs = Math.min(Math.round(delayMs * 1.4), 10_000);
+
+        try {
+          const polled = await this.getSession(finalConversationId, { limit: 5 });
+          consecutiveErrors = 0;
+          const matchingTurn =
+            (result.responseId
+              ? polled.turns.find((t) => t.responseId === result.responseId)
+              : undefined) ?? polled.turns.at(-1);
+          if (matchingTurn) {
+            const hasResult =
+              (matchingTurn.media && matchingTurn.media.length > 0) ||
+              (matchingTurn.images && matchingTurn.images.length > 0) ||
+              Boolean(matchingTurn.responseText);
+            if (hasResult) {
+              result.text = matchingTurn.responseText;
+              result.choiceId = matchingTurn.choiceId ?? result.choiceId;
+              if (matchingTurn.images?.length) result.images = matchingTurn.images;
+              if (matchingTurn.media?.length) result.media = matchingTurn.media;
+              finalPendingTask = undefined;
+              break;
+            }
+            if (matchingTurn.pendingTask) {
+              finalPendingTask = matchingTurn.pendingTask;
+              if (matchingTurn.pendingTask.statusCode === 4) {
+                finalPendingTask = undefined;
+                break;
+              }
+            }
+          }
+        } catch (pollErr) {
+          consecutiveErrors += 1;
+          if (pollErr instanceof AuthRequiredError || consecutiveErrors >= 3) {
+            throw pollErr;
+          }
+        }
+      }
+    }
+
+    const finalStatus: "completed" | "pending" = finalPendingTask
+      ? "pending"
+      : "completed";
+
     let finalImages = result.images;
     if (options.saveImages && finalImages && finalImages.length > 0) {
       const stamp = new Date()
@@ -843,6 +947,72 @@ export class GeminiAssistantClient {
       finalImages = savedImages;
     }
 
+    let finalMedia = result.media;
+    if (options.saveMedia && finalMedia && finalMedia.length > 0) {
+      if (finalMedia.some((m) => !m.downloadUrl)) {
+        const enriched = await this.getSession(finalConversationId, { limit: 2 })
+          .then((h) =>
+            (result.responseId
+              ? h.turns.find((t) => t.responseId === result.responseId)
+              : undefined) ?? h.turns.at(-1),
+          )
+          .catch(() => null);
+        if (enriched?.media?.length) {
+          finalMedia = enriched.media;
+        }
+      }
+
+      const hasAudio = finalMedia.some((m) => m.kind === "audio");
+      const downloadTargets = finalMedia.filter(
+        (m) => !(hasAudio && m.kind === "video" && !options.includeVisualizerVideo),
+      );
+      const stamp = new Date()
+        .toISOString()
+        .replace(/[-:T.Z]/g, "")
+        .slice(0, 14);
+      let dlIdx = 0;
+      const savedMedia: GeneratedMedia[] = [];
+
+      for (const item of finalMedia) {
+        if (!downloadTargets.includes(item)) {
+          savedMedia.push(item);
+          continue;
+        }
+        dlIdx += 1;
+        const ext = inferMediaExtension(item);
+        let destPath: string;
+        if (options.outputPath && downloadTargets.length === 1) {
+          destPath = path.resolve(options.outputPath);
+        } else if (options.outputPath) {
+          const parsedOut = path.parse(path.resolve(options.outputPath));
+          destPath = path.join(
+            parsedOut.dir,
+            `${parsedOut.name}_${dlIdx}${parsedOut.ext || ext}`,
+          );
+        } else {
+          const defaultDir =
+            item.kind === "audio" ? getMusicDir() : getVideosDir();
+          const outDir = path.resolve(options.outputDir ?? defaultDir);
+          destPath = path.join(outDir, `gemini_${stamp}_${dlIdx}${ext}`);
+        }
+
+        const candidateUrls = [item.downloadUrl, item.url].filter(
+          (u): u is string => typeof u === "string" && u.length > 0,
+        );
+        const dl = await downloadGeminiMedia(this.http, candidateUrls, destPath, {
+          mimeTypeHint: item.mimeType,
+          timeoutMs: options.timeoutMs,
+        });
+        savedMedia.push({
+          ...item,
+          localPath: dl.localPath,
+          byteSize: dl.byteSize,
+          mimeType: dl.mimeType,
+        });
+      }
+      finalMedia = savedMedia;
+    }
+
     const saved = await this.localSessions.recordTurn({
       conversationId: finalConversationId,
       responseId: result.responseId,
@@ -851,6 +1021,13 @@ export class GeminiAssistantClient {
       alias: options.alias,
       title: existingLocal?.title ?? options.prompt.slice(0, 60),
     });
+
+    const effectiveAnswer =
+      result.text ||
+      (finalPendingTask
+        ? finalPendingTask.statusText ||
+          "Generation started asynchronously. Check this session later with gemini_get_session."
+        : "");
 
     return {
       conversationId: finalConversationId,
@@ -872,10 +1049,13 @@ export class GeminiAssistantClient {
         : {}),
       alias: saved.alias,
       turnCount: saved.turnCount,
-      answer: result.text,
+      ...(finalStatus === "pending" ? { status: finalStatus } : {}),
+      ...(finalPendingTask ? { pendingTask: finalPendingTask } : {}),
+      answer: effectiveAnswer,
       thoughts: options.includeThoughts ? result.thoughts : undefined,
       artifacts: result.artifacts,
       ...(finalImages ? { images: finalImages } : {}),
+      ...(finalMedia && finalMedia.length > 0 ? { media: finalMedia } : {}),
       isNewSession,
     };
   }
@@ -904,6 +1084,38 @@ export class GeminiAssistantClient {
       outputPath: options.outputPath,
       upscale2x: options.upscale2x ?? true,
       removeWatermark: options.removeWatermark ?? true,
+      timeoutMs: options.timeoutMs,
+    });
+  }
+
+  async generateMusic(options: GenerateMusicOptions): Promise<AskResponse> {
+    return this.ask({
+      prompt: options.prompt,
+      files: options.files,
+      session: options.session,
+      mode: options.mode,
+      tool: "music",
+      alias: options.alias,
+      saveMedia: true,
+      includeVisualizerVideo: options.includeVisualizerVideo,
+      outputDir: options.outputDir,
+      outputPath: options.outputPath,
+      timeoutMs: options.timeoutMs,
+    });
+  }
+
+  async generateVideo(options: GenerateVideoOptions): Promise<AskResponse> {
+    return this.ask({
+      prompt: options.prompt,
+      files: options.files,
+      session: options.session,
+      mode: options.mode,
+      tool: "video",
+      alias: options.alias,
+      wait: options.wait ?? true,
+      saveMedia: true,
+      outputDir: options.outputDir,
+      outputPath: options.outputPath,
       timeoutMs: options.timeoutMs,
     });
   }

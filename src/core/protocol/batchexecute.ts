@@ -1,5 +1,16 @@
 import { BrowserHttpClient } from "../transport/http-client.js";
 import {
+  extractImagesFromCand12,
+  extractMediaFromCand12,
+  extractPendingTaskFromStatusContainer,
+  stripMediaAndImagePlaceholders,
+} from "./media-parse.js";
+import type {
+  GeneratedImage,
+  GeneratedMedia,
+  PendingGenerationTask,
+} from "./process-session.js";
+import {
   BASELINE_ENUMS,
   BASELINE_PROTOCOL,
   GeminiEnums,
@@ -135,6 +146,9 @@ export interface ConversationTurn {
   prompt: string;
   responseText: string;
   modeId?: string;
+  images?: GeneratedImage[];
+  media?: GeneratedMedia[];
+  pendingTask?: PendingGenerationTask;
 }
 
 export interface BatchExecuteResult<T = unknown> {
@@ -696,6 +710,74 @@ export async function listRemoteConversations(
   return { conversations, nextCursor };
 }
 
+export function parseListConversationTurnsResponse(
+  rawData: unknown,
+  conversationId: string,
+): { turns: ConversationTurn[]; nextCursor: string | null; rawTurnCount: number } {
+  const data = Array.isArray(rawData) ? rawData : [];
+  const rawTurns = Array.isArray(data[0]) ? data[0] : [];
+  const nextCursor = typeof data[1] === "string" ? data[1] : null;
+
+  const turns: ConversationTurn[] = [];
+  for (const raw of rawTurns) {
+    if (!Array.isArray(raw)) continue;
+    const ids = Array.isArray(raw[0]) ? raw[0] : [];
+    const cid = typeof ids[0] === "string" ? ids[0] : conversationId;
+    const rid = typeof ids[1] === "string" ? ids[1] : "";
+
+    const promptBlock = Array.isArray(raw[2]) ? raw[2] : [];
+    const promptArr = Array.isArray(promptBlock[0]) ? promptBlock[0] : [];
+    const prompt = typeof promptArr[0] === "string" ? promptArr[0] : "";
+    const modeId = typeof promptBlock[4] === "string" ? promptBlock[4] : undefined;
+
+    const respBlock = Array.isArray(raw[3]) ? raw[3] : [];
+    const choices = Array.isArray(respBlock[0]) ? respBlock[0] : [];
+    const selectedChoice =
+      choices.find(
+        (c): c is unknown[] =>
+          Array.isArray(c) &&
+          Array.isArray(c[1]) &&
+          typeof c[1][0] === "string" &&
+          c[1][0].length > 0,
+      ) ?? (Array.isArray(choices[0]) ? choices[0] : []);
+    const choiceId =
+      typeof selectedChoice[0] === "string" ? selectedChoice[0] : undefined;
+    const textParts = Array.isArray(selectedChoice[1]) ? selectedChoice[1] : [];
+    const rawResponseText =
+      typeof textParts[0] === "string" ? textParts[0] : "";
+
+    const images = extractImagesFromCand12(selectedChoice[12]);
+    const media = extractMediaFromCand12(selectedChoice[12]);
+    const responseText = stripMediaAndImagePlaceholders(
+      rawResponseText,
+      images,
+      media,
+    );
+
+    let pendingTask: PendingGenerationTask | undefined;
+    if (!responseText && images.length === 0 && media.length === 0) {
+      const task = extractPendingTaskFromStatusContainer(respBlock[4]);
+      if (task) pendingTask = task;
+    }
+
+    turns.push({
+      conversationId: cid,
+      responseId: rid,
+      choiceId,
+      prompt,
+      responseText,
+      modeId,
+      ...(images.length > 0 ? { images } : {}),
+      ...(media.length > 0 ? { media } : {}),
+      ...(pendingTask ? { pendingTask } : {}),
+    });
+  }
+
+  // Server returns newest-first; reverse so callers receive chronological order.
+  turns.reverse();
+  return { turns, nextCursor, rawTurnCount: rawTurns.length };
+}
+
 export async function listConversationTurns(
   http: BrowserHttpClient,
   wiz: WizBootstrapData,
@@ -728,60 +810,25 @@ export async function listConversationTurns(
     );
   }
 
-  const data = Array.isArray(res.data) ? res.data : [];
-  const rawTurns = Array.isArray(data[0]) ? data[0] : [];
-  const nextCursor = typeof data[1] === "string" ? data[1] : null;
-
-  const turns: ConversationTurn[] = [];
-  for (const raw of rawTurns) {
-    if (!Array.isArray(raw)) continue;
-    const ids = Array.isArray(raw[0]) ? raw[0] : [];
-    const cid = typeof ids[0] === "string" ? ids[0] : conversationId;
-    const rid = typeof ids[1] === "string" ? ids[1] : "";
-
-    const promptBlock = Array.isArray(raw[2]) ? raw[2] : [];
-    const promptArr = Array.isArray(promptBlock[0]) ? promptBlock[0] : [];
-    const prompt = typeof promptArr[0] === "string" ? promptArr[0] : "";
-    const modeId = typeof promptBlock[4] === "string" ? promptBlock[4] : undefined;
-
-    const respBlock = Array.isArray(raw[3]) ? raw[3] : [];
-    const choices = Array.isArray(respBlock[0]) ? respBlock[0] : [];
-    const selectedChoice =
-      choices.find(
-        (c): c is unknown[] =>
-          Array.isArray(c) &&
-          Array.isArray(c[1]) &&
-          typeof c[1][0] === "string" &&
-          c[1][0].length > 0,
-      ) ?? (Array.isArray(choices[0]) ? choices[0] : []);
-    const choiceId =
-      typeof selectedChoice[0] === "string" ? selectedChoice[0] : undefined;
-    const textParts = Array.isArray(selectedChoice[1]) ? selectedChoice[1] : [];
-    const responseText =
-      typeof textParts[0] === "string" ? textParts[0] : "";
-
-    turns.push({
-      conversationId: cid,
-      responseId: rid,
-      choiceId,
-      prompt,
-      responseText,
-      modeId,
-    });
-  }
+  const parsed = parseListConversationTurnsResponse(res.data, conversationId);
 
   if (
-    rawTurns.length > 0 &&
-    turns.every((t) => !t.prompt && !t.responseText)
+    parsed.rawTurnCount > 0 &&
+    parsed.turns.every(
+      (t) =>
+        !t.prompt &&
+        !t.responseText &&
+        !t.images?.length &&
+        !t.media?.length &&
+        !t.pendingTask,
+    )
   ) {
     throw new ProtocolDriftError(
-      `ListConversationTurns (${rpcid}) returned ${rawTurns.length} turns but none parsed text/prompt — format may have changed.`,
+      `ListConversationTurns (${rpcid}) returned ${parsed.rawTurnCount} turns but none parsed text/prompt — format may have changed.`,
     );
   }
 
-  // Server returns newest-first; reverse so callers receive chronological order.
-  turns.reverse();
-  return { turns, nextCursor };
+  return { turns: parsed.turns, nextCursor: parsed.nextCursor };
 }
 
 export function parseSearchConversationsResponse(

@@ -37,6 +37,32 @@ export interface GeneratedImage {
   watermarkError?: string;
 }
 
+export interface GeneratedMedia {
+  kind: "audio" | "video";
+  url: string;
+  downloadUrl?: string;
+  filename?: string;
+  mimeType?: string;
+  width?: number;
+  height?: number;
+  durationSec?: number;
+  byteSize?: number;
+  token?: string;
+  placeholder?: string;
+  localPath?: string;
+  title?: string;
+  subtitle?: string;
+  genre?: string;
+  moods?: string[];
+  model?: string;
+}
+
+export interface PendingGenerationTask {
+  type: string;
+  statusText?: string;
+  statusCode?: number;
+}
+
 export interface ProcessSessionResult {
   conversationId: string;
   responseId: string;
@@ -45,6 +71,8 @@ export interface ProcessSessionResult {
   thoughts?: string;
   artifacts: GeneratedArtifact[];
   images?: GeneratedImage[];
+  media?: GeneratedMedia[];
+  pendingTask?: PendingGenerationTask;
   modeId: string;
 }
 

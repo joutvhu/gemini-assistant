@@ -24,11 +24,13 @@ import {
   LocalSessionStore,
   parseBatchExecuteResponse,
   parseCookieImport,
+  parseListConversationTurnsResponse,
   parseProcessSessionStream,
   parseStreamGenerateResponse,
   parseUserStatusResponse,
   parseWizGlobalDataFromHtml,
   prepareGeminiImageDownloadUrl,
+  prepareGeminiMediaDownloadUrl,
   readInstalledDesktopProfile,
   refreshCookiesWithBrowserProfile,
   shouldProactivelyRotate,
@@ -654,4 +656,152 @@ test("refreshCookiesWithBrowserProfile returns null cleanly when no profile exis
     else process.env.GEMINI_NO_BROWSER_REFRESH = origNoRefresh;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("parseStreamGenerateResponse parses music cand[12][0]['87'] into media[] without polluting images[]", () => {
+  const cand = new Array(13).fill(null);
+  cand[0] = "rc_mus1";
+  cand[1] = [
+    "Here is your track!\n\nhttp://googleusercontent.com/generated_music_content/0",
+  ];
+  const mp3Tuple = new Array(17).fill(null);
+  mp3Tuple[2] = "raindrops_on_the_keys.mp3";
+  mp3Tuple[5] = "$TokMp3";
+  mp3Tuple[7] = [
+    "https://lh3.googleusercontent.com/gg-dl/music_audio=m140",
+    "https://contribution.usercontent.google.com/download?c=abc&filename=raindrops_on_the_keys.mp3",
+  ];
+  mp3Tuple[11] = "audio/mpeg";
+  mp3Tuple[16] = [[73, 500000000]];
+
+  const mp4Tuple = new Array(18).fill(null);
+  mp4Tuple[2] = "raindrops_on_the_keys.mp4";
+  mp4Tuple[5] = "$TokMp4";
+  mp4Tuple[7] = [
+    "https://lh3.googleusercontent.com/gg-dl/music_vis",
+    "https://contribution.usercontent.google.com/download?c=abc&filename=raindrops_on_the_keys.mp4",
+    "https://lh3.googleusercontent.com/gg-dl/music_vis=mm,22,18",
+  ];
+  mp4Tuple[11] = "video/mp4";
+  mp4Tuple[17] = [[73, 833000000], 1024, 1024];
+
+  cand[12] = [
+    {
+      "8": [],
+      "87": [
+        [null, mp3Tuple],
+        [null, mp4Tuple],
+        ["Raindrops on the Keys", null, "Solitude in Grey", null, "Lo-fi Hip-Hop", ["Nostalgic", "Serene"]],
+        ["bard/llm/lyria_3_5_fullsong/0.0.1"],
+        null,
+        [1],
+        ["http://googleusercontent.com/generated_music_content/0"],
+        null,
+        4,
+      ],
+    },
+  ];
+  const inner = [null, ["c_mus", "r_mus"], null, null, [cand]];
+  const frame = JSON.stringify([["wrb.fr", null, JSON.stringify(inner)]]);
+  const res = parseStreamGenerateResponse(`)]}'\n\n${frame.length}\n${frame}`, "8c46e95b1a07cecc");
+
+  assert.equal(res.text, "Here is your track!");
+  assert.equal(res.images, undefined);
+  assert.equal(res.media?.length, 2);
+  assert.equal(res.media?.[0].kind, "audio");
+  assert.equal(res.media?.[0].filename, "raindrops_on_the_keys.mp3");
+  assert.equal(
+    res.media?.[0].downloadUrl,
+    "https://contribution.usercontent.google.com/download?c=abc&filename=raindrops_on_the_keys.mp3",
+  );
+  assert.equal(res.media?.[0].durationSec, 73.5);
+  assert.equal(res.media?.[0].title, "Raindrops on the Keys");
+  assert.equal(res.media?.[0].genre, "Lo-fi Hip-Hop");
+  assert.deepEqual(res.media?.[0].moods, ["Nostalgic", "Serene"]);
+  assert.equal(res.media?.[1].kind, "video");
+  assert.equal(res.media?.[1].width, 1024);
+  assert.equal(res.media?.[1].height, 1024);
+});
+
+test("parseStreamGenerateResponse handles async video_generation root[2] job start frame", () => {
+  const inner = [
+    null,
+    ["c_vid1", "r_vid1"],
+    {
+      "7": [
+        "I'm generating your video. This could take a few minutes, so check back to see when your video is ready.",
+        ["video_generation", [null, null, "Video Generation"], 1],
+      ],
+    },
+  ];
+  const frame = JSON.stringify([["wrb.fr", null, JSON.stringify(inner)]]);
+  const res = parseStreamGenerateResponse(`)]}'\n\n${frame.length}\n${frame}`, "8c46e95b1a07cecc");
+
+  assert.equal(res.conversationId, "c_vid1");
+  assert.equal(res.responseId, "r_vid1");
+  assert.equal(res.pendingTask?.type, "video_generation");
+  assert.equal(res.pendingTask?.statusCode, 1);
+  assert.ok(res.pendingTask?.statusText?.includes("generating your video"));
+});
+
+test("parseListConversationTurnsResponse parses completed video cand[12][0]['60'] and pending video turns", () => {
+  const vidTuple = new Array(25).fill(null);
+  vidTuple[2] = "video.mp4";
+  vidTuple[5] = "$TokVid";
+  vidTuple[7] = [
+    "https://lh3.googleusercontent.com/gg/vid_raw",
+    "https://contribution.usercontent.google.com/download?c=vid&filename=video.mp4",
+    "https://lh3.googleusercontent.com/gg/vid_raw=mm,22,18",
+  ];
+  vidTuple[11] = "video/mp4";
+  vidTuple[17] = [[10, 27000000], 1280, 720];
+  vidTuple[24] = 6144063;
+
+  const doneChoice = new Array(13).fill(null);
+  doneChoice[0] = "rc_vid_done";
+  doneChoice[1] = ["Your video is ready!\n\nhttp://googleusercontent.com/generated_video_content/872971"];
+  doneChoice[12] = [{ "8": [], "60": [[[[vidTuple]]]] }];
+
+  const rawDone = [
+    ["c_vid1", "r_vid_done"],
+    null,
+    [["Make a rain video"], 2, null, 1, "8c46e95b1a07cecc"],
+    [[doneChoice]],
+  ];
+  const rawPending = [
+    ["c_vid1", "r_vid_pend"],
+    null,
+    [["Pending video"], 2, null, 1, "8c46e95b1a07cecc"],
+    [
+      [["rc_pend", [""]]],
+      null,
+      null,
+      null,
+      [["Generating video...", ["video_generation", [], 1]]],
+    ],
+  ];
+
+  const parsed = parseListConversationTurnsResponse([[rawDone, rawPending]], "c_vid1");
+  assert.equal(parsed.turns.length, 2);
+  // Chronological order (reversed from newest-first)
+  assert.equal(parsed.turns[0].pendingTask?.type, "video_generation");
+  assert.equal(parsed.turns[0].pendingTask?.statusCode, 1);
+  assert.equal(parsed.turns[1].responseText, "Your video is ready!");
+  assert.equal(parsed.turns[1].images, undefined);
+  assert.equal(parsed.turns[1].media?.length, 1);
+  assert.equal(parsed.turns[1].media?.[0].kind, "video");
+  assert.equal(parsed.turns[1].media?.[0].width, 1280);
+  assert.equal(parsed.turns[1].media?.[0].height, 720);
+  assert.equal(parsed.turns[1].media?.[0].durationSec, 10.027);
+  assert.equal(parsed.turns[1].media?.[0].byteSize, 6144063);
+});
+
+test("prepareGeminiMediaDownloadUrl preserves =m140 and leaves contribution download URLs intact", () => {
+  assert.equal(
+    prepareGeminiMediaDownloadUrl("https://lh3.googleusercontent.com/gg-dl/audio123=m140"),
+    "https://lh3.googleusercontent.com/gg-dl/audio123=m140?alr=yes",
+  );
+  const direct =
+    "https://contribution.usercontent.google.com/download?c=CgxiYXJk&filename=video.mp4&opi=103135050";
+  assert.equal(prepareGeminiMediaDownloadUrl(direct), direct);
 });

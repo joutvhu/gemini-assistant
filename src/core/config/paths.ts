@@ -62,6 +62,22 @@ export function getImagesDir(): string {
   return path.join(os.homedir(), "Pictures", "gemini");
 }
 
+export function getMusicDir(): string {
+  const override = process.env.GEMINI_MUSIC_DIR?.trim();
+  if (override) {
+    return path.resolve(override);
+  }
+  return path.join(os.homedir(), "Music", "gemini");
+}
+
+export function getVideosDir(): string {
+  const override = process.env.GEMINI_VIDEOS_DIR?.trim();
+  if (override) {
+    return path.resolve(override);
+  }
+  return path.join(os.homedir(), "Videos", "gemini");
+}
+
 function compareSemver(a: string, b: string): number {
   const pa = a.split(".").map((n) => Number.parseInt(n, 10) || 0);
   const pb = b.split(".").map((n) => Number.parseInt(n, 10) || 0);

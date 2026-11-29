@@ -297,6 +297,19 @@ export function createCliProgram(): Command {
         for (const t of res.turns) {
           console.log(`\n[User] (${t.modeId ?? "unknown"}):\n${t.prompt}`);
           console.log(`[Gemini] (${t.responseId}):\n${t.responseText}`);
+          if (t.pendingTask) {
+            console.log(
+              `[Pending: ${t.pendingTask.type} status=${t.pendingTask.statusCode ?? "?"}] ${t.pendingTask.statusText ?? ""}`,
+            );
+          }
+          for (const img of t.images ?? []) {
+            console.log(`* [image] ${img.url}`);
+          }
+          for (const m of t.media ?? []) {
+            console.log(
+              `* [${m.kind}] ${m.filename ?? ""} (${m.mimeType ?? "?"}) ${m.downloadUrl ?? m.url}`,
+            );
+          }
         }
       });
     });
@@ -358,11 +371,14 @@ export function createCliProgram(): Command {
     .option("--system <instruction>", "Optional system instruction prefix")
     .option("--thoughts", "Include reasoning/thoughts when available", false)
     .option("--save-images", "Download generated images locally", false)
-    .option("--output-dir <dir>", "Output directory for saved images")
-    .option("--output-path <path>", "Explicit output path for saved image")
+    .option("--save-media", "Download generated audio/video media locally", false)
+    .option("--include-visualizer", "Also download MP4 visualizer video when saving music", false)
+    .option("--no-wait", "Do not poll async video generation tasks until completion")
+    .option("--output-dir <dir>", "Output directory for saved images/media")
+    .option("--output-path <path>", "Explicit output path for saved image/media")
     .option("--no-upscale", "Skip c8o8Fe 2x image upscale")
     .option("--no-watermark", "Keep Gemini watermark on saved PNGs")
-    .option("--timeout <ms>", "Override stream timeout in ms")
+    .option("--timeout <ms>", "Override stream/polling timeout in ms")
     .option("--json", "Output JSON")
     .action(async (prompt, opts, cmd) => {
       const client = new GeminiAssistantClient(getAccountIndex(cmd));
@@ -377,6 +393,9 @@ export function createCliProgram(): Command {
         systemInstruction: opts.system,
         includeThoughts: Boolean(opts.thoughts),
         saveImages: Boolean(opts.saveImages),
+        saveMedia: Boolean(opts.saveMedia),
+        includeVisualizerVideo: Boolean(opts.includeVisualizer),
+        wait: opts.wait,
         outputDir: opts.outputDir,
         outputPath: opts.outputPath,
         upscale2x: opts.upscale,
@@ -385,7 +404,7 @@ export function createCliProgram(): Command {
       });
       printOutput(res, opts.json, () => {
         console.log(
-          `[session=${res.conversationId}${res.alias ? ` @${res.alias}` : ""} mode=${res.mode.name ?? res.mode.id} turn=${res.turnCount}]`,
+          `[session=${res.conversationId}${res.alias ? ` @${res.alias}` : ""} mode=${res.mode.name ?? res.mode.id} turn=${res.turnCount}${res.status === "pending" ? " status=pending" : ""}]`,
         );
         if (res.thoughts) {
           console.log(`\n--- Thoughts ---\n${res.thoughts}`);
@@ -400,6 +419,16 @@ export function createCliProgram(): Command {
             const dims =
               img.width && img.height ? `[${img.width}x${img.height}] ` : "";
             console.log(`* ${loc}${dims}${img.url}`);
+          }
+        }
+        if (res.media && res.media.length > 0) {
+          console.log(`\n--- Media (${res.media.length}) ---`);
+          for (const m of res.media) {
+            const loc = m.localPath ? `${m.localPath} ` : "";
+            const dur = m.durationSec ? `[${m.durationSec}s] ` : "";
+            console.log(
+              `* [${m.kind}] ${loc}${dur}${m.title ? `"${m.title}" ` : ""}${m.downloadUrl ?? m.url}`,
+            );
           }
         }
         if (res.artifacts.length > 0) {
@@ -451,6 +480,84 @@ export function createCliProgram(): Command {
         for (const img of res.images ?? []) {
           console.log(
             `* ${img.localPath ?? img.url} (${img.width ?? "?"}x${img.height ?? "?"}, 2x=${Boolean(img.upscaled2x)}, wmRemoved=${Boolean(img.watermarkRemoved)})`,
+          );
+        }
+      });
+    });
+
+  // --- music ---
+  program
+    .command("music <prompt>")
+    .description("Generate music with Gemini (Lyria) and download the audio file")
+    .option("-s, --session <idOrAlias>", "Continue existing conversationId or alias")
+    .option("-m, --mode <mode>", "Mode alias or ID")
+    .option("-f, --file <paths...>", "Reference file(s)")
+    .option("--alias <alias>", "Assign a friendly local alias to this session")
+    .option("-o, --output-path <path>", "Explicit output audio file path")
+    .option("--output-dir <dir>", "Directory to save generated audio")
+    .option("--include-visualizer", "Also download the MP4 visualizer video", false)
+    .option("--timeout <ms>", "Override stream/download timeout in ms")
+    .option("--json", "Output JSON")
+    .action(async (prompt, opts, cmd) => {
+      const client = new GeminiAssistantClient(getAccountIndex(cmd));
+      const res = await client.generateMusic({
+        prompt,
+        session: opts.session,
+        mode: opts.mode,
+        files: opts.file,
+        alias: opts.alias,
+        outputPath: opts.outputPath,
+        outputDir: opts.outputDir,
+        includeVisualizerVideo: Boolean(opts.includeVisualizer),
+        timeoutMs: parseTimeoutOption(opts.timeout),
+      });
+      printOutput(res, opts.json, () => {
+        console.log(
+          `[session=${res.conversationId}${res.alias ? ` @${res.alias}` : ""} mode=${res.mode.name ?? res.mode.id} turn=${res.turnCount}]`,
+        );
+        if (res.answer) console.log(`\n${res.answer}`);
+        for (const m of res.media ?? []) {
+          console.log(
+            `* [${m.kind}] ${m.localPath ?? m.downloadUrl ?? m.url}${m.durationSec ? ` (${m.durationSec}s)` : ""}${m.title ? ` — ${m.title}` : ""}`,
+          );
+        }
+      });
+    });
+
+  // --- video ---
+  program
+    .command("video <prompt>")
+    .description("Generate a video with Gemini (Veo), poll until ready, and download the MP4")
+    .option("-s, --session <idOrAlias>", "Continue existing conversationId or alias")
+    .option("-m, --mode <mode>", "Mode alias or ID")
+    .option("-f, --file <paths...>", "Reference image/video file(s)")
+    .option("--alias <alias>", "Assign a friendly local alias to this session")
+    .option("-o, --output-path <path>", "Explicit output MP4 file path")
+    .option("--output-dir <dir>", "Directory to save generated MP4")
+    .option("--no-wait", "Return immediately with pending session ID without polling")
+    .option("--timeout <ms>", "Override polling/download timeout in ms")
+    .option("--json", "Output JSON")
+    .action(async (prompt, opts, cmd) => {
+      const client = new GeminiAssistantClient(getAccountIndex(cmd));
+      const res = await client.generateVideo({
+        prompt,
+        session: opts.session,
+        mode: opts.mode,
+        files: opts.file,
+        alias: opts.alias,
+        outputPath: opts.outputPath,
+        outputDir: opts.outputDir,
+        wait: opts.wait,
+        timeoutMs: parseTimeoutOption(opts.timeout),
+      });
+      printOutput(res, opts.json, () => {
+        console.log(
+          `[session=${res.conversationId}${res.alias ? ` @${res.alias}` : ""} mode=${res.mode.name ?? res.mode.id} turn=${res.turnCount}${res.status === "pending" ? " status=pending" : ""}]`,
+        );
+        if (res.answer) console.log(`\n${res.answer}`);
+        for (const m of res.media ?? []) {
+          console.log(
+            `* [${m.kind}] ${m.localPath ?? m.downloadUrl ?? m.url} (${m.width ?? "?"}x${m.height ?? "?"}, ${m.durationSec ?? "?"}s)`,
           );
         }
       });
