@@ -19,6 +19,7 @@ export interface HttpRequestOptions {
   redirect?: "follow" | "manual";
   timeoutMs?: number;
   signal?: AbortSignal;
+  preferNativeFetch?: boolean;
 }
 
 export class BrowserHttpClient {
@@ -98,22 +99,42 @@ export class BrowserHttpClient {
     };
 
     try {
-      const res = this.impit
-        ? await this.impit.fetch(url, {
-            method,
-            headers,
-            body: options.body as string | Uint8Array | undefined,
-            redirect: options.redirect ?? "follow",
-            timeout: timeoutMs,
-            signal: controller.signal,
-          })
-        : await fetch(url, {
-            method,
-            headers,
-            body: options.body as BodyInit | undefined,
-            redirect: options.redirect ?? "follow",
-            signal: controller.signal,
-          });
+      const doImpitFetch = () =>
+        this.impit!.fetch(url, {
+          method,
+          headers,
+          body: options.body as string | Uint8Array | undefined,
+          redirect: options.redirect ?? "follow",
+          timeout: timeoutMs,
+          signal: controller.signal,
+        });
+      const doNativeFetch = () =>
+        fetch(url, {
+          method,
+          headers,
+          body: options.body as BodyInit | undefined,
+          redirect: options.redirect ?? "follow",
+          signal: controller.signal,
+        });
+
+      let res;
+      if (options.preferNativeFetch || !this.impit) {
+        try {
+          res = await doNativeFetch();
+        } catch (nativeErr) {
+          if (
+            this.impit &&
+            method === "GET" &&
+            !controller.signal.aborted
+          ) {
+            res = await doImpitFetch();
+          } else {
+            throw nativeErr;
+          }
+        }
+      } else {
+        res = await doImpitFetch();
+      }
 
       const setCookies =
         typeof res.headers.getSetCookie === "function"

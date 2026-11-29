@@ -52,10 +52,18 @@ function parseMetaTuple(
   const token = tokenCandidate5 ?? tokenCandidate4;
 
   const dims = Array.isArray(metaTuple[9]) ? metaTuple[9] : null;
-  const width =
-    dims && typeof dims[0] === "number" && dims[0] > 0 ? dims[0] : undefined;
-  const height =
-    dims && typeof dims[1] === "number" && dims[1] > 0 ? dims[1] : undefined;
+  const rawW = dims && typeof dims[0] === "number" ? dims[0] : undefined;
+  const rawH = dims && typeof dims[1] === "number" ? dims[1] : undefined;
+  // In ListConversationTurns, metaTuple[9] can be a [seconds, nanos] timestamp tuple.
+  const isPlausibleImageDims =
+    rawW !== undefined &&
+    rawH !== undefined &&
+    rawW > 0 &&
+    rawH > 0 &&
+    rawW <= 100_000 &&
+    rawH <= 100_000;
+  const width = isPlausibleImageDims ? rawW : undefined;
+  const height = isPlausibleImageDims ? rawH : undefined;
   const mimeType =
     typeof metaTuple[11] === "string" && metaTuple[11].startsWith("image/")
       ? metaTuple[11]

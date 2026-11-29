@@ -40,6 +40,7 @@ import {
   readInstalledDesktopProfile,
   refreshCookiesWithBrowserProfile,
   resolveWizBootstrapFields,
+  runStreamGenerateTurn,
   SchemaRegistry,
   shouldProactivelyRotate,
   stripMediaAndImagePlaceholders,
@@ -1254,5 +1255,105 @@ test("searchSessions enforces limit, ask rejects thinkingLevel on Auto, and getS
     else process.env.GEMINI_ASSISTANT_HOME = origHome;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("runStreamGenerateTurn sets preferNativeFetch: true to avoid HTTP/2 streaming stalls", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gem-stream-fetch-"));
+  const origHome = process.env.GEMINI_ASSISTANT_HOME;
+  process.env.GEMINI_ASSISTANT_HOME = tmpDir;
+  try {
+    const store = new CookieStore(
+      path.join(tmpDir, "cookies.enc.json"),
+      path.join(tmpDir, "master.key"),
+    );
+    let capturedPreferNativeFetch: boolean | undefined;
+    const inner = [
+      null,
+      ["c_stream1", "r_stream1"],
+      null,
+      null,
+      [["rc_stream1", ["OK"]]],
+    ];
+    const frame = JSON.stringify([["wrb.fr", null, JSON.stringify(inner)]]);
+    const body = `)]}'\n\n${frame.length}\n${frame}`;
+    const fakeHttp = {
+      request: async (_url: string, opts?: { preferNativeFetch?: boolean }) => {
+        capturedPreferNativeFetch = opts?.preferNativeFetch;
+        return {
+          status: 200,
+          ok: true,
+          headers: new Headers(),
+          body: null,
+          text: async () => body,
+          bytes: async () => Buffer.from(body),
+          dispose: () => {},
+        };
+      },
+    } as unknown as Parameters<typeof runStreamGenerateTurn>[0];
+
+    const res = await runStreamGenerateTurn(
+      fakeHttp,
+      store,
+      {
+        at: "at_tok",
+        fSid: "fsid",
+        apiKey: "",
+        serverToken: "",
+        buildLabel: "boq_test",
+        locale: "en",
+        accountIndex: 0,
+        paBaseUrl: "https://geminiweb-pa.clients6.google.com",
+        uploadUrl: "https://push.clients6.google.com/upload/",
+        bundleUrls: [],
+        raw: {},
+      },
+      {
+        prompt: "hello",
+        modeId: "8c46e95b1a07cecc",
+      },
+    );
+    assert.equal(capturedPreferNativeFetch, true);
+    assert.equal(res.text, "OK");
+  } finally {
+    if (origHome === undefined) delete process.env.GEMINI_ASSISTANT_HOME;
+    else process.env.GEMINI_ASSISTANT_HOME = origHome;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("parseListConversationTurnsResponse ignores timestamp tuples in image metaTuple[9]", () => {
+  const cand = new Array(13).fill(null);
+  cand[0] = "rc_img_hist";
+  cand[1] = ["http://googleusercontent.com/image_generation_content/0"];
+  const metaTuple = [
+    null,
+    1,
+    "watermarked_img.png",
+    "https://lh3.googleusercontent.com/gg/img_hist",
+    null,
+    "$Tok",
+    null,
+    null,
+    null,
+    [1795982571, 687902948],
+    null,
+    "image/png",
+    null,
+    null,
+    null,
+    [null, null, 2078673],
+  ];
+  cand[12] = [{ "8": [[[[null, null, null, metaTuple]]]] }];
+  const rawTurn = [
+    ["c_hist1", "r_hist1"],
+    null,
+    [["Draw"], 2, null, 1, "e6fa609c3fa255c0"],
+    [[cand]],
+  ];
+  const parsed = parseListConversationTurnsResponse([[rawTurn]], "c_hist1");
+  assert.equal(parsed.turns[0].images?.length, 1);
+  assert.equal(parsed.turns[0].images?.[0].width, undefined);
+  assert.equal(parsed.turns[0].images?.[0].height, undefined);
+  assert.equal(parsed.turns[0].images?.[0].byteSize, 2078673);
 });
 
