@@ -13,6 +13,23 @@ function printOutput(data: unknown, asJson?: boolean, humanFn?: () => void): voi
   humanFn();
 }
 
+function parseTimeoutOption(raw?: string): number | undefined {
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(
+      `Invalid --timeout value "${raw}". Expected a positive integer in milliseconds.`,
+    );
+  }
+  const n = Number.parseInt(trimmed, 10);
+  if (!Number.isFinite(n) || n <= 0) {
+    throw new Error(
+      `Invalid --timeout value "${raw}". Expected a positive integer in milliseconds.`,
+    );
+  }
+  return n;
+}
+
 export function getAccountIndex(cmd: Command): number {
   const opts = cmd.optsWithGlobals<{ account?: string }>();
   const raw = opts.account ?? process.env.GEMINI_ACCOUNT_INDEX ?? "0";
@@ -364,7 +381,7 @@ export function createCliProgram(): Command {
         outputPath: opts.outputPath,
         upscale2x: opts.upscale,
         removeWatermark: opts.watermark,
-        timeoutMs: opts.timeout ? Number.parseInt(opts.timeout, 10) : undefined,
+        timeoutMs: parseTimeoutOption(opts.timeout),
       });
       printOutput(res, opts.json, () => {
         console.log(
@@ -424,7 +441,7 @@ export function createCliProgram(): Command {
         outputDir: opts.outputDir,
         upscale2x: opts.upscale,
         removeWatermark: opts.watermark,
-        timeoutMs: opts.timeout ? Number.parseInt(opts.timeout, 10) : undefined,
+        timeoutMs: parseTimeoutOption(opts.timeout),
       });
       printOutput(res, opts.json, () => {
         console.log(

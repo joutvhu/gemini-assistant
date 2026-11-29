@@ -11,7 +11,6 @@ const WATERMARK_ASSETS = {
 
 const WHITE = 255.0;
 const CORR_GHOST = -0.30;
-const CORR_WORSE = 0.10;
 const MIN_PRE_CORR = 0.25;
 const MIN_ALPHA = 0.03;
 const MAX_ALPHA = 0.97;
@@ -23,6 +22,21 @@ const ANCHOR_CANDIDATES: ReadonlyArray<{
   { logoSize: 48, margins: [96, 32] },
   { logoSize: 96, margins: [192, 64] },
 ];
+
+export interface WatermarkOptions {
+  /** Hint whether image came from c8o8Fe 2x upscale (96px) or 1x (48px). Omit to check both. */
+  upscaled?: boolean;
+}
+
+function getAnchorCandidates(upscaled?: boolean) {
+  if (upscaled === true) {
+    return ANCHOR_CANDIDATES.filter((c) => c.logoSize === 96);
+  }
+  if (upscaled === false) {
+    return ANCHOR_CANDIDATES.filter((c) => c.logoSize === 48);
+  }
+  return ANCHOR_CANDIDATES;
+}
 
 export interface WatermarkAnchorResult {
   logoSize: number;
@@ -61,7 +75,7 @@ function decodeBase64Png(dataUrl: string): PNG {
   return PNG.sync.read(Buffer.from(base64, "base64"));
 }
 
-function getNormalizedShape(logoSize: 48 | 96): Float32Array {
+export function getWatermarkShape(logoSize: 48 | 96): Float32Array {
   const cached = shapeCache.get(logoSize);
   if (cached) return cached;
 
@@ -311,6 +325,7 @@ function pngToRgbFloat(png: PNG): Float32Array {
 
 export async function detectWatermark(
   inputPath: string,
+  options: WatermarkOptions = {},
 ): Promise<WatermarkDetectResult> {
   const resolved = path.resolve(inputPath);
   const png = PNG.sync.read(await readFile(resolved));
@@ -318,8 +333,8 @@ export async function detectWatermark(
   const rgb = pngToRgbFloat(png);
 
   const candidates: WatermarkAnchorResult[] = [];
-  for (const group of ANCHOR_CANDIDATES) {
-    const shape = getNormalizedShape(group.logoSize);
+  for (const group of getAnchorCandidates(options.upscaled)) {
+    const shape = getWatermarkShape(group.logoSize);
     for (const margin of group.margins) {
       const x0 = width - margin - group.logoSize;
       const y0 = height - margin - group.logoSize;
@@ -358,6 +373,7 @@ export async function detectWatermark(
 export async function removeWatermark(
   inputPath: string,
   outputPath: string = inputPath,
+  options: WatermarkOptions = {},
 ): Promise<WatermarkRemoveResult> {
   const resolvedInput = path.resolve(inputPath);
   const resolvedOutput = path.resolve(outputPath);
@@ -368,8 +384,20 @@ export async function removeWatermark(
   const appliedAnchors: WatermarkAnchorResult[] = [];
   const revertedAnchors: WatermarkAnchorResult[] = [];
 
-  for (const group of ANCHOR_CANDIDATES) {
-    const shape = getNormalizedShape(group.logoSize);
+  // Score all eligible candidate anchors first, then try strongest match first
+  // so at most one watermark anchor is cleaned (avoiding secondary false-positives).
+  const scored: Array<{
+    logoSize: 48 | 96;
+    margin: number;
+    x0: number;
+    y0: number;
+    shape: Float32Array;
+    beforeCorr: number;
+    opacity: number;
+  }> = [];
+
+  for (const group of getAnchorCandidates(options.upscaled)) {
+    const shape = getWatermarkShape(group.logoSize);
     for (const margin of group.margins) {
       const x0 = width - margin - group.logoSize;
       const y0 = height - margin - group.logoSize;
@@ -388,46 +416,34 @@ export async function removeWatermark(
       if (opacity == null || opacity < MIN_ALPHA || beforeCorr < MIN_PRE_CORR) {
         continue;
       }
-
-      const backup = clonePatchRgb(rgb, width, x0, y0, group.logoSize);
-      reverseAlphaBlendInPlace(
-        rgb,
-        width,
-        x0,
-        y0,
-        group.logoSize,
-        shape,
-        opacity,
-      );
-      const lumAfter = extractPatchLuminance(
-        rgb,
-        width,
-        x0,
-        y0,
-        group.logoSize,
-      );
-      const afterCorr = starCorrelation(lumAfter, shape, group.logoSize);
-
-      if (
-        afterCorr < CORR_GHOST ||
-        Math.abs(afterCorr) > Math.abs(beforeCorr) + CORR_WORSE ||
-        Math.abs(afterCorr) >= Math.abs(beforeCorr)
-      ) {
-        restorePatchRgb(rgb, width, x0, y0, group.logoSize, backup);
-        revertedAnchors.push({
-          logoSize: group.logoSize,
-          margin,
-          x0,
-          y0,
-          opacity: Number(opacity.toFixed(3)),
-          beforeCorr: Number(beforeCorr.toFixed(3)),
-          afterCorr: Number(afterCorr.toFixed(3)),
-        });
-        continue;
-      }
-
-      appliedAnchors.push({
+      scored.push({
         logoSize: group.logoSize,
+        margin,
+        x0,
+        y0,
+        shape,
+        beforeCorr,
+        opacity,
+      });
+    }
+  }
+
+  scored.sort((a, b) => b.beforeCorr - a.beforeCorr);
+
+  for (const cand of scored) {
+    const { logoSize, margin, x0, y0, shape, beforeCorr, opacity } = cand;
+    const backup = clonePatchRgb(rgb, width, x0, y0, logoSize);
+    reverseAlphaBlendInPlace(rgb, width, x0, y0, logoSize, shape, opacity);
+    const lumAfter = extractPatchLuminance(rgb, width, x0, y0, logoSize);
+    const afterCorr = starCorrelation(lumAfter, shape, logoSize);
+
+    if (
+      afterCorr < CORR_GHOST ||
+      Math.abs(afterCorr) >= Math.abs(beforeCorr)
+    ) {
+      restorePatchRgb(rgb, width, x0, y0, logoSize, backup);
+      revertedAnchors.push({
+        logoSize,
         margin,
         x0,
         y0,
@@ -435,7 +451,19 @@ export async function removeWatermark(
         beforeCorr: Number(beforeCorr.toFixed(3)),
         afterCorr: Number(afterCorr.toFixed(3)),
       });
+      continue;
     }
+
+    appliedAnchors.push({
+      logoSize,
+      margin,
+      x0,
+      y0,
+      opacity: Number(opacity.toFixed(3)),
+      beforeCorr: Number(beforeCorr.toFixed(3)),
+      afterCorr: Number(afterCorr.toFixed(3)),
+    });
+    break;
   }
 
   const removed = appliedAnchors.length > 0;

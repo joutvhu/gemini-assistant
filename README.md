@@ -72,6 +72,12 @@ node dist/index.js sessions show webchannel-notes --json
 
 # Interactive multi-turn REPL
 node dist/index.js chat
+
+# Generate an image (2x upscale via c8o8Fe, full-res download, auto watermark cleanup)
+node dist/index.js image "A tiny paper origami crane on a blue desk" --json
+
+# Detect or clean a Gemini sparkle watermark on a local PNG
+node dist/index.js watermark ./image.png --detect-only --json
 ```
 
 ### 4. MCP Server Configuration
@@ -110,6 +116,7 @@ Exposed MCP tools:
 - `gemini_get_session`
 - `gemini_search_sessions`
 - `gemini_ask`
+- `gemini_generate_image`
 - `gemini_rename_session`
 - `gemini_delete_session`
 - `gemini_sync_schema`

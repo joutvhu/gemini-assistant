@@ -449,7 +449,14 @@ export function parseCookieImport(input: string): StoredCookie[] {
     const expiresNum = Number.parseInt(cols[4] ?? "", 10);
     const name = (cols[5] ?? "").trim();
     const value = (cols[6] ?? "").trim();
-    if (!name || !rawDomain.toLowerCase().includes("google.com")) continue;
+    const normDomain = normalizeDomain(rawDomain).toLowerCase();
+    const isGoogleDomain =
+      normDomain === "google.com" ||
+      normDomain.endsWith(".google.com") ||
+      normDomain === "googleusercontent.com" ||
+      normDomain.endsWith(".googleusercontent.com") ||
+      /^([a-z0-9-]+\.)*google\.[a-z]{2,3}(\.[a-z]{2})?$/.test(normDomain);
+    if (!name || !isGoogleDomain) continue;
     netscapeOut.push({
       name,
       value,

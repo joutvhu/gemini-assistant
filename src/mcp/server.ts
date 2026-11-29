@@ -438,42 +438,6 @@ export function createGeminiMcpServer(accountIndex = 0): McpServer {
   );
 
   server.registerTool(
-    "gemini_remove_watermark",
-    {
-      title: "Detect or Remove Gemini Watermark",
-      description:
-        "Detect or remove the Gemini sparkle watermark from a local PNG file using self-calibrating reverse alpha-blending with ghosting self-check.",
-      inputSchema: {
-        inputPath: z.string().min(1).describe("Path to the source PNG file"),
-        outputPath: z
-          .string()
-          .optional()
-          .describe("Optional destination PNG path (defaults to overwriting inputPath)"),
-        detectOnly: z
-          .boolean()
-          .optional()
-          .describe("Only detect watermark presence and opacity without modifying the file"),
-      },
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
-    },
-    async ({ inputPath, outputPath, detectOnly }) => {
-      try {
-        const res = detectOnly
-          ? await client.detectWatermark(inputPath)
-          : await client.removeWatermark(inputPath, outputPath);
-        return toJsonResult(res as unknown as Record<string, unknown>);
-      } catch (err) {
-        return toToolError(err);
-      }
-    },
-  );
-
-  server.registerTool(
     "gemini_rename_session",
     {
       title: "Rename Gemini Session",

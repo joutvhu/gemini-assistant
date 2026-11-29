@@ -572,3 +572,31 @@ test("parseCookieImport supports Netscape cookies.txt format", () => {
   assert.equal(parsed[1].name, "SAPISID");
   assert.equal(parsed[1].value, "sapi_netscape");
 });
+
+test("parseCookieImport Netscape filter rejects spoofed domains like evilgoogle.com", () => {
+  const txt = [
+    ".google.com\tTRUE\t/\tTRUE\t1800000000\tSAPISID\tok_sapi",
+    ".evilgoogle.com\tTRUE\t/\tTRUE\t1800000000\tSAPISID\tbad_sapi",
+  ].join("\n");
+  const parsed = parseCookieImport(txt);
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].value, "ok_sapi");
+});
+
+test("parseStreamGenerateResponse strips markdown image placeholder without capturing trailing parens", () => {
+  const cand = new Array(13).fill(null);
+  cand[0] = "rc_md1";
+  cand[1] = ["Look:\n\n![generated](http://googleusercontent.com/image_generation_content/0_1052)\n\nDone."];
+  cand[12] = [
+    {
+      "8": [
+        [[[null, null, null, [null, 1, "img.png", "https://lh3.googleusercontent.com/gg-dl/md_url", null, "$TokMD"]]]],
+      ],
+    },
+  ];
+  const inner = [null, ["c_md", "r_md"], null, null, [cand]];
+  const frame = JSON.stringify([["wrb.fr", null, JSON.stringify(inner)]]);
+  const res = parseStreamGenerateResponse(`)]}'\n\n${frame.length}\n${frame}`, "56fdd199312815e2");
+  assert.equal(res.text, "Look:\n\nDone.");
+  assert.equal(res.images?.[0].placeholder, "http://googleusercontent.com/image_generation_content/0_1052");
+});

@@ -132,7 +132,7 @@ function findPlaceholderNearNode(node: unknown, depth = 0): string | undefined {
   if (depth > 4 || node == null) return undefined;
   if (
     typeof node === "string" &&
-    /^https?:\/\/googleusercontent\.com\/image_generation_content\/\S+$/i.test(
+    /^https?:\/\/googleusercontent\.com\/image_generation_content\/[^\s)\]"'<>]+$/i.test(
       node,
     )
   ) {
@@ -348,7 +348,7 @@ export function parseStreamGenerateResponse(
               latestText = textArr[0];
             }
             const phMatches = textArr[0].match(
-              /https?:\/\/googleusercontent\.com\/image_generation_content\/\S+/gi,
+              /https?:\/\/googleusercontent\.com\/image_generation_content\/[^\s)\]"'<>]+/gi,
             );
             if (phMatches) {
               for (const ph of phMatches) {
@@ -392,7 +392,11 @@ export function parseStreamGenerateResponse(
     });
     latestText = latestText
       .replace(
-        /https?:\/\/googleusercontent\.com\/image_generation_content\/\S+/gi,
+        /!?\[[^\]]*\]\(https?:\/\/googleusercontent\.com\/image_generation_content\/[^\s)\]"'<>]+\)/gi,
+        "",
+      )
+      .replace(
+        /https?:\/\/googleusercontent\.com\/image_generation_content\/[^\s)\]"'<>]+/gi,
         "",
       )
       .replace(/\n{3,}/g, "\n\n")

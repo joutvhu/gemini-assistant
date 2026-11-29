@@ -112,11 +112,12 @@ export async function fetchWizBootstrap(
     Boolean(wiz && typeof wiz.SNlM0e === "string" && wiz.SNlM0e) &&
     Boolean(wiz && typeof wiz.cfb2h === "string" && wiz.cfb2h);
 
-  if (
-    !hasCoreTokens &&
-    !appHtml.includes("accounts.google.com/ServiceLogin") &&
-    !appHtml.includes("accounts.google.com/v3/signin")
-  ) {
+  const isLoginWall =
+    !wiz &&
+    (appHtml.includes("accounts.google.com/ServiceLogin") ||
+      appHtml.includes("accounts.google.com/v3/signin"));
+
+  if (!hasCoreTokens && !isLoginWall) {
     const faqRes = await http
       .request(faqUrl, {
         method: "GET",

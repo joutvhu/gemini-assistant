@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { BrowserHttpClient } from "../transport/http-client.js";
 import { removeWatermark } from "./watermark.js";
@@ -76,6 +76,7 @@ export async function downloadGeminiImage(
   options: {
     fullResolution?: boolean;
     removeWatermark?: boolean;
+    upscaled2x?: boolean;
     timeoutMs?: number;
     maxHops?: number;
   } = {},
@@ -105,6 +106,7 @@ export async function downloadGeminiImage(
     });
 
     if (res.status >= 300 && res.status < 400) {
+      await res.body?.cancel().catch(() => {});
       res.dispose();
       const location = res.headers.get("location");
       if (!location) {
@@ -156,13 +158,19 @@ export async function downloadGeminiImage(
   await writeFile(resolvedOut, finalBytes);
 
   const dims = readPngDimensions(finalBytes);
+  let byteSize = finalBytes.byteLength;
   let watermarkRemoved = false;
   let watermarkError: string | undefined;
 
   if (options.removeWatermark !== false && isPngBytes(finalBytes)) {
     try {
-      const wm = await removeWatermark(resolvedOut, resolvedOut);
+      const wm = await removeWatermark(resolvedOut, resolvedOut, {
+        upscaled: options.upscaled2x,
+      });
       watermarkRemoved = wm.removed;
+      if (wm.removed) {
+        byteSize = (await stat(resolvedOut)).size;
+      }
     } catch (err) {
       watermarkError = err instanceof Error ? err.message : String(err);
     }
@@ -170,7 +178,7 @@ export async function downloadGeminiImage(
 
   return {
     localPath: resolvedOut,
-    byteSize: finalBytes.byteLength,
+    byteSize,
     mimeType: finalMime,
     ...(dims ? { width: dims.width, height: dims.height } : {}),
     watermarkRemoved,

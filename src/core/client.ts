@@ -716,18 +716,23 @@ export class GeminiAssistantClient {
           }
         }
 
-        const destPath =
-          options.outputPath && finalImages.length === 1
-            ? path.resolve(options.outputPath)
-            : options.outputPath
-              ? path.resolve(
-                  options.outputPath.replace(/(\.[^.]+)?$/, `_${i + 1}$1`),
-                )
-              : path.join(outDir, `gemini_${stamp}_${i + 1}.png`);
+        let destPath: string;
+        if (options.outputPath && finalImages.length === 1) {
+          destPath = path.resolve(options.outputPath);
+        } else if (options.outputPath) {
+          const parsedOut = path.parse(path.resolve(options.outputPath));
+          destPath = path.join(
+            parsedOut.dir,
+            `${parsedOut.name}_${i + 1}${parsedOut.ext}`,
+          );
+        } else {
+          destPath = path.join(outDir, `gemini_${stamp}_${i + 1}.png`);
+        }
 
         const dl = await downloadGeminiImage(this.http, downloadUrl, destPath, {
           fullResolution: true,
           removeWatermark: shouldRemoveWm,
+          upscaled2x,
         });
 
         savedImages.push({
