@@ -72,6 +72,14 @@ export function getSchemaCachePath(): string {
   return path.join(getDataDir(), "schema-cache.json");
 }
 
+export function getSchemaOverridesPath(): string {
+  const override = process.env.GEMINI_SCHEMA_OVERRIDES?.trim();
+  if (override) {
+    return path.resolve(override);
+  }
+  return path.join(getDataDir(), "schema-overrides.json");
+}
+
 export function getSessionsStorePath(accountIndex = 0): string {
   if (accountIndex > 0) {
     return path.join(getDataDir(), `sessions.u${accountIndex}.json`);

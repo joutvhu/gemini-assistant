@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
-import { getSchemaCachePath } from "../config/paths.js";
+import { getSchemaCachePath, getSchemaOverridesPath } from "../config/paths.js";
 import { BrowserHttpClient } from "../transport/http-client.js";
-import { WizBootstrapData } from "./wiz-bootstrap.js";
+import type { WizBootstrapData } from "./wiz-bootstrap.js";
 
 export interface GeminiEnums {
   featureModes: Record<string, number>;
@@ -44,16 +44,58 @@ export interface ProtocolSchemaMap {
   userStatus: UserStatusFieldMap;
 }
 
+export interface WizKeyMap {
+  at: string;
+  buildLabel: string;
+  fSid: string;
+  apiKey: string;
+  serverToken: string;
+  paBaseUrl: string;
+  uploadUrl: string;
+  pushId: string;
+  clientPctx: string;
+  locale: string;
+  gaiaId: string;
+}
+
+export interface SchemaOverrides {
+  rpcids?: Record<string, string>;
+  wizKeys?: Partial<WizKeyMap>;
+  processSessionPath?: string;
+  waaApiKey?: string;
+  enums?: Partial<GeminiEnums>;
+  protocol?: {
+    ext525001261?: Partial<Ext525001261FieldMap>;
+    streamGenerateReq?: Partial<StreamGenerateReqFieldMap>;
+    userStatus?: Partial<UserStatusFieldMap>;
+  };
+}
+
 export interface GeminiSchema {
   buildLabel: string;
   syncedAt: string;
   source: "baseline" | "bundle-sync";
   rpcids: Record<string, string>;
+  wizKeys?: WizKeyMap;
   processSessionPath: string;
   waaApiKey?: string;
   enums?: GeminiEnums;
   protocol?: ProtocolSchemaMap;
 }
+
+export const BASELINE_WIZ_KEYS: WizKeyMap = {
+  at: "SNlM0e",
+  buildLabel: "cfb2h",
+  fSid: "FdrFJe",
+  apiKey: "d2zJAe",
+  serverToken: "PI9WOb",
+  paBaseUrl: "GK6dn",
+  uploadUrl: "h1eoVe",
+  pushId: "qKIAYe",
+  clientPctx: "Ylro7b",
+  locale: "TuX5cc",
+  gaiaId: "S06Grb",
+};
 
 /**
  * Verified baseline RPC IDs extracted from live BardChatUi JS bundle.
@@ -246,10 +288,105 @@ function resolveSetterFieldNumber(jsText: string, fnName: string): number | unde
   return m ? Number(m[1]) : undefined;
 }
 
+function isLikelyWizKey(k: string | undefined): k is string {
+  return Boolean(k && /^[A-Za-z0-9_]{4,16}$/.test(k));
+}
+
+export function extractWizKeysFromBundle(jsText: string): Partial<WizKeyMap> {
+  const out: Partial<WizKeyMap> = {};
+
+  // 1. at (SNlM0e) & gaiaId (S06Grb) via XSRF configurator call: .configure(_.Ti(_.ve("SNlM0e")),_.Ti(_.ve("S06Grb")))
+  const cfgMatch = jsText.match(
+    /\.configure\(_\.[a-zA-Z0-9_$]+\(_\.[a-zA-Z0-9_$]+\("([A-Za-z0-9_]+)"\)\),_\.[a-zA-Z0-9_$]+\(_\.[a-zA-Z0-9_$]+\("([A-Za-z0-9_]+)"\)\)\)/,
+  );
+  if (
+    cfgMatch &&
+    isLikelyWizKey(cfgMatch[1]) &&
+    isLikelyWizKey(cfgMatch[2]) &&
+    cfgMatch[1] !== cfgMatch[2]
+  ) {
+    out.at = cfgMatch[1];
+    out.gaiaId = cfgMatch[2];
+  }
+
+  // 2. buildLabel (cfb2h) via class setting URL param "bl" or ext525001261 c("<key>")
+  const blClassMatch = jsText.match(
+    /([a-zA-Z0-9_$]+)=class extends _\.[a-zA-Z0-9_$]+\{constructor\(a\)\{super\(\);this\.buildLabel=a\}[a-zA-Z0-9_$]+\(a\)\{this\.buildLabel&&a\.setParam\("bl",this\.buildLabel\)\}\}/,
+  );
+  if (blClassMatch) {
+    const cls = escapeRegExp(blClassMatch[1]);
+    const blInitMatch = jsText.match(
+      new RegExp(
+        `([a-zA-Z0-9_$]+)=_\\.[a-zA-Z0-9_$]+\\(_\\.[a-zA-Z0-9_$]+\\("([A-Za-z0-9_]+)"\\)\\);\\1&&[a-zA-Z0-9_$]+\\.[a-zA-Z0-9_$]+\\(new ${cls}\\(\\1\\)\\)`,
+      ),
+    );
+    if (blInitMatch) out.buildLabel = blInitMatch[2];
+  }
+  if (!out.buildLabel) {
+    const kicIdx = jsText.indexOf("b.modeVariantId)");
+    if (kicIdx !== -1) {
+      const slice = jsText.slice(
+        Math.max(0, kicIdx - 200),
+        Math.min(jsText.length, kicIdx + 800),
+      );
+      const blHeaderMatch = slice.match(
+        /b\.hub\)[\s\S]{0,200}?([a-zA-Z0-9_$]+)=_\.[a-zA-Z0-9_$]+\(\1\("([A-Za-z0-9_]+)"\),""\)/,
+      );
+      if (blHeaderMatch) out.buildLabel = blHeaderMatch[2];
+    }
+  }
+
+  // 3. fSid (FdrFJe) via class setting URL param "f.sid"
+  const fSidMatch = jsText.match(
+    /constructor\(\)\{var a=_\.[a-zA-Z0-9_$]+\(_\.[a-zA-Z0-9_$]+\("([A-Za-z0-9_]+)"\)\);super\(\);this\.[a-zA-Z0-9_$]+=a\}[a-zA-Z0-9_$]+\(a\)\{this\.[a-zA-Z0-9_$]+&&a\.setParam\("f\.sid",/,
+  );
+  if (fSidMatch) out.fSid = fSidMatch[1];
+
+  // 4. paBaseUrl (GK6dn) & apiKey (d2zJAe) via RPC config class
+  const paApiMatch = jsText.match(
+    /class\{constructor\(\)\{_\.[a-zA-Z0-9_$]+\(_\.[a-zA-Z0-9_$]+\);this\.[a-zA-Z0-9_$]+=_\.[a-zA-Z0-9_$]+\(_\.[a-zA-Z0-9_$]+\("([A-Za-z0-9_]+)"\),""\);this\.[a-zA-Z0-9_$]+=_\.[a-zA-Z0-9_$]+\(_\.[a-zA-Z0-9_$]+\("([A-Za-z0-9_]+)"\),""\)\}\}/,
+  );
+  if (paApiMatch) {
+    out.paBaseUrl = paApiMatch[1];
+    out.apiKey = paApiMatch[2];
+  }
+
+  // 5. serverToken (PI9WOb) via X-Server-Token header
+  const serverTokMatch = jsText.match(
+    /\([a-z]=_\.[a-zA-Z0-9_$]+\(_\.[a-zA-Z0-9_$]+\("([A-Za-z0-9_]+)"\),""\)\)&&\([a-z]\["X-Server-Token"\]=[a-z]\)/,
+  );
+  if (serverTokMatch) out.serverToken = serverTokMatch[1];
+
+  // 6. uploadUrl (h1eoVe) via Scotty fallback URL literal
+  const uploadMatch = jsText.match(
+    /_\.[a-zA-Z0-9_$]+\(_\.[a-zA-Z0-9_$]+\("([A-Za-z0-9_]+)"\),"https:\/\/push\.clients6\.google\.com\/upload\/"\)/,
+  );
+  if (uploadMatch) out.uploadUrl = uploadMatch[1];
+
+  // 7. pushId (qKIAYe) & clientPctx (Ylro7b) via Scotty upload headers
+  const uploadHdrMatch = jsText.match(
+    /([a-zA-Z0-9_$]+)=_\.[a-zA-Z0-9_$]+\(_\.[a-zA-Z0-9_$]+\("([A-Za-z0-9_]+)"\)\),([a-zA-Z0-9_$]+)=_\.[a-zA-Z0-9_$]+\(_\.[a-zA-Z0-9_$]+\("([A-Za-z0-9_]+)"\)\);[a-zA-Z0-9_$]+=\{"Push-ID":\1,"X-Tenant-Id":"bard-storage","X-Client-Pctx":\3\}/,
+  );
+  if (uploadHdrMatch) {
+    out.pushId = uploadHdrMatch[2];
+    out.clientPctx = uploadHdrMatch[4];
+  }
+
+  // 8. locale (TuX5cc) via get languageCode()
+  const localeMatch = jsText.match(
+    /get languageCode\(\)\{return _\.[a-zA-Z0-9_$]+\(_\.[a-zA-Z0-9_$]+\("([A-Za-z0-9_]+)"\),"en"\)\}/,
+  );
+  if (localeMatch) out.locale = localeMatch[1];
+
+  return out;
+}
+
 export function extractProtocolFromBundle(jsText: string): Partial<ProtocolSchemaMap> {
   const out: Partial<ProtocolSchemaMap> = {};
+  const wizKeys = extractWizKeysFromBundle(jsText);
+  const blKey = wizKeys.buildLabel ?? BASELINE_WIZ_KEYS.buildLabel;
 
-  // 1. x-goog-ext-525001261-bin builder (anchored on unobfuscated keys modeId/modeVariantId/thinkingLevel/cfb2h)
+  // 1. x-goog-ext-525001261-bin builder (anchored on unobfuscated keys modeId/modeVariantId/thinkingLevel/buildLabel)
   const kicIdx = jsText.indexOf("b.modeVariantId)");
   if (kicIdx !== -1) {
     const slice = jsText.slice(Math.max(0, kicIdx - 1200), Math.min(jsText.length, kicIdx + 800));
@@ -285,7 +422,9 @@ export function extractProtocolFromBundle(jsText: string): Partial<ProtocolSchem
     const hubMatch = slice.match(/b==null\?void 0:b\.hub\)[\s\S]{0,80}?_\.[a-zA-Z0-9_$]+\(a,(\d+),q\)/);
     if (hubMatch) ext.hub = Number(hubMatch[1]);
 
-    const blMatch = slice.match(/c\("cfb2h"\)[\s\S]{0,120}?_\.l\(a,[a-zA-Z0-9_$.]+,(\d+)\)/);
+    const blMatch = slice.match(
+      new RegExp(`c\\("${escapeRegExp(blKey)}"\\)[\\s\\S]{0,120}?_\\.[a-zA-Z0-9_$]+\\(a,[a-zA-Z0-9_$.]+,(\\d+)\\)`),
+    );
     if (blMatch) ext.buildLabelContainer = Number(blMatch[1]);
 
     const tzMatch = slice.match(/resolvedOptions\(\)\.timeZone[\s\S]{0,120}?_\.[a-zA-Z0-9_$]+\(a,(\d+),g\)/);
@@ -294,12 +433,12 @@ export function extractProtocolFromBundle(jsText: string): Partial<ProtocolSchem
     const rsMatch = slice.match(/b\.requestSource\)[\s\S]{0,120}?_\.[a-zA-Z0-9_$]+\(a,(\d+),g\)/);
     if (rsMatch) ext.requestSource = Number(rsMatch[1]);
 
-    const localeMatch = slice.match(/b\.locale\)[\s\S]{0,60}?_\.Ng\(a,(\d+)\)/);
+    const localeMatch = slice.match(/b\.locale\)[\s\S]{0,60}?_\.[a-zA-Z0-9_$]+\(a,(\d+)\)/);
     if (localeMatch) {
       ext.locale = Number(localeMatch[1]);
     } else {
       const xvClassMatch = jsText.match(
-        /class extends _\.k\{constructor\(a\)\{super\(a\)\}getRequestSource\(\)\{return _\.bg\(this,(\d+)\)\}setLocale\([a-z]\)\{return _\.[a-zA-Z0-9_$]+\(this,(\d+),/,
+        /class extends _\.[a-zA-Z0-9_$]+\{constructor\(a\)\{super\(a\)\}getRequestSource\(\)\{return _\.[a-zA-Z0-9_$]+\(this,(\d+)\)\}setLocale\([a-z]\)\{return _\.[a-zA-Z0-9_$]+\(this,(\d+),/,
       );
       if (xvClassMatch) {
         ext.requestSource = Number(xvClassMatch[1]);
@@ -324,23 +463,34 @@ export function extractProtocolFromBundle(jsText: string): Partial<ProtocolSchem
     };
   }
 
-  // 3. GetUserStatus parser (anchored on GetUserStatus observable pipeline)
-  const gusIdx = jsText.indexOf('.pipe(_.kD("GetUserStatus")');
-  if (gusIdx !== -1) {
+  // 3. GetUserStatus parser (anchored on GetUserStatus observable pipeline, helper-name agnostic)
+  const gusMatch = jsText.match(/\.pipe\(_\.[a-zA-Z0-9_$]+\("GetUserStatus"\)/);
+  if (gusMatch?.index !== undefined) {
     const fnName = jsText
-      .slice(gusIdx, gusIdx + 120)
+      .slice(gusMatch.index, gusMatch.index + 120)
       .match(/([a-zA-Z0-9_$]+)\(this,b\)/)?.[1];
     if (fnName) {
       const defMatch = jsText.match(
         new RegExp(`${escapeRegExp(fnName)}=function\\(a,b\\)\\{([\\s\\S]{0,900})\\n`),
       );
       const body = defMatch?.[1] ?? "";
-      const modesMatch = body.match(/([a-zA-Z_$])=_\.Jf\(b,[^,]+,(\d+),void 0\)\.map/);
+      const modesMatch = body.match(
+        /([a-zA-Z_$][a-zA-Z0-9_$]*)=_\.[a-zA-Z0-9_$]+\(b,[^,]+,(\d+),void 0\)\.map/,
+      );
       const modesVar = modesMatch?.[1];
-      const capsMatch = body.match(/_\.eg\(b,(\d+)\)/);
-      const toolsMatch = body.match(/_\.Jf\(b,[^,]+,(\d+),void 0\)\)==null\?void 0:/);
+      const capsMatch =
+        body.match(
+          /_\.[a-zA-Z0-9_$]+\(b,(\d+)\)\)==null\|\|![a-zA-Z_$][a-zA-Z0-9_$]*\.includes\(/,
+        ) ??
+        body.match(/\[\.\.\._\.[a-zA-Z0-9_$]+\(b,(\d+)\)\]/) ??
+        body.match(/_\.eg\(b,(\d+)\)/);
+      const toolsMatch = body.match(
+        /_\.[a-zA-Z0-9_$]+\(b,[^,]+,(\d+),void 0\)\)==null\?void 0:[a-zA-Z0-9_$]+\.map/,
+      );
       let policyField: number | undefined;
-      for (const m of body.matchAll(/([a-zA-Z_$])=_\.l\(b,[^,]+,(\d+)\)/g)) {
+      for (const m of body.matchAll(
+        /([a-zA-Z_$][a-zA-Z0-9_$]*)=_\.[a-zA-Z0-9_$]+\(b,[^,]+,(\d+)\)/g,
+      )) {
         const varName = m[1];
         const fieldNum = Number(m[2]);
         if (modesVar && body.includes(`(${varName},${modesVar},`)) {
@@ -380,6 +530,30 @@ export function extractWaaApiKeyFromBundle(jsText: string): string | null {
   const slice = jsText.slice(Math.max(0, idx - 250), idx + 250);
   const keys = slice.match(/AIza[0-9A-Za-z_-]{20,}/g);
   return keys?.[keys.length - 1] ?? null;
+}
+
+export function orderBundleUrls(bundleUrls: string[]): string[] {
+  // Prioritize the main application bundle (`m=vLefie` or similar large module).
+  return [...bundleUrls].sort((a, b) => {
+    const aScore = a.includes("m=vLefie") ? 0 : a.includes("m=_b") ? 2 : 1;
+    const bScore = b.includes("m=vLefie") ? 0 : b.includes("m=_b") ? 2 : 1;
+    return aScore - bScore;
+  });
+}
+
+export function readSchemaOverrides(
+  overridesPath = getSchemaOverridesPath(),
+): SchemaOverrides | null {
+  try {
+    if (!fs.existsSync(overridesPath)) return null;
+    const parsed = JSON.parse(fs.readFileSync(overridesPath, "utf8")) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null;
+    }
+    return parsed as SchemaOverrides;
+  } catch {
+    return null;
+  }
 }
 
 function readCachedSchema(cachePath = getSchemaCachePath()): GeminiSchema | null {
@@ -437,12 +611,16 @@ const THINKING_LEVEL_ALIASES: Record<string, string> = {
 export class SchemaRegistry {
   private current: GeminiSchema;
 
-  constructor(private readonly cachePath = getSchemaCachePath()) {
+  constructor(
+    private readonly cachePath = getSchemaCachePath(),
+    private readonly overridesPath = getSchemaOverridesPath(),
+  ) {
     this.current = readCachedSchema(cachePath) ?? {
       buildLabel: "",
       syncedAt: new Date(0).toISOString(),
       source: "baseline",
       rpcids: { ...BASELINE_RPCIDS },
+      wizKeys: { ...BASELINE_WIZ_KEYS },
       processSessionPath: "/v1/processSession",
       enums: {
         featureModes: { ...BASELINE_ENUMS.featureModes },
@@ -457,40 +635,61 @@ export class SchemaRegistry {
     };
   }
 
+  private getOverrides(): SchemaOverrides | null {
+    return readSchemaOverrides(this.overridesPath);
+  }
+
   getSchema(): GeminiSchema {
     return this.current;
   }
 
+  getWizKeys(): WizKeyMap {
+    const ov = this.getOverrides()?.wizKeys;
+    return {
+      ...BASELINE_WIZ_KEYS,
+      ...this.current.wizKeys,
+      ...ov,
+    };
+  }
+
   getProtocol(): ProtocolSchemaMap {
+    const ov = this.getOverrides()?.protocol;
     return {
       ext525001261: {
         ...BASELINE_PROTOCOL.ext525001261,
         ...this.current.protocol?.ext525001261,
+        ...ov?.ext525001261,
       },
       streamGenerateReq: {
         ...BASELINE_PROTOCOL.streamGenerateReq,
         ...this.current.protocol?.streamGenerateReq,
+        ...ov?.streamGenerateReq,
       },
       userStatus: {
         ...BASELINE_PROTOCOL.userStatus,
         ...this.current.protocol?.userStatus,
+        ...ov?.userStatus,
       },
     };
   }
 
   getEnums(): GeminiEnums {
+    const ov = this.getOverrides()?.enums;
     return {
       featureModes: {
         ...BASELINE_ENUMS.featureModes,
         ...this.current.enums?.featureModes,
+        ...ov?.featureModes,
       },
       thinkingLevels: {
         ...BASELINE_ENUMS.thinkingLevels,
         ...this.current.enums?.thinkingLevels,
+        ...ov?.thinkingLevels,
       },
       modeCategories: {
         ...BASELINE_ENUMS.modeCategories,
         ...this.current.enums?.modeCategories,
+        ...ov?.modeCategories,
       },
     };
   }
@@ -525,7 +724,11 @@ export class SchemaRegistry {
   }
 
   getRpcId(methodName: keyof typeof BASELINE_RPCIDS | string): string {
-    const id = this.current.rpcids[methodName] ?? BASELINE_RPCIDS[methodName];
+    const ov = this.getOverrides()?.rpcids;
+    const id =
+      ov?.[methodName] ??
+      this.current.rpcids[methodName] ??
+      BASELINE_RPCIDS[methodName];
     if (!id) {
       throw new Error(
         `Unknown RPC method "${methodName}". Run \`gemini-assistant sync-schema\` to update RPC IDs.`,
@@ -544,20 +747,17 @@ export class SchemaRegistry {
       this.current.source === "bundle-sync" &&
       this.current.buildLabel === wiz.buildLabel &&
       Object.keys(this.current.rpcids).length >= Object.keys(BASELINE_RPCIDS).length &&
+      this.current.wizKeys?.at &&
       this.current.enums?.featureModes &&
       this.current.protocol?.ext525001261
     ) {
       return this.current;
     }
 
-    // Prioritize the main application bundle (`m=vLefie` or similar large module).
-    const orderedUrls = [...wiz.bundleUrls].sort((a, b) => {
-      const aScore = a.includes("m=vLefie") ? 0 : a.includes("m=_b") ? 2 : 1;
-      const bScore = b.includes("m=vLefie") ? 0 : b.includes("m=_b") ? 2 : 1;
-      return aScore - bScore;
-    });
+    const orderedUrls = orderBundleUrls(wiz.bundleUrls);
 
     const discoveredRpcids: Record<string, string> = {};
+    const discoveredWizKeys: Partial<WizKeyMap> = {};
     const discoveredEnums: Partial<GeminiEnums> = {};
     const discoveredProtocol: Partial<ProtocolSchemaMap> = {};
     let processSessionPath = "/v1/processSession";
@@ -573,6 +773,7 @@ export class SchemaRegistry {
         if (!res.ok) continue;
         const js = await res.text();
         Object.assign(discoveredRpcids, extractRpcIdsFromBundle(js));
+        Object.assign(discoveredWizKeys, extractWizKeysFromBundle(js));
         const enums = extractEnumsFromBundle(js);
         if (enums.featureModes) discoveredEnums.featureModes = enums.featureModes;
         if (enums.thinkingLevels) discoveredEnums.thinkingLevels = enums.thinkingLevels;
@@ -587,6 +788,7 @@ export class SchemaRegistry {
         if (waa) waaApiKey = waa;
         if (
           Object.keys(discoveredRpcids).length >= 10 &&
+          discoveredWizKeys.at &&
           discoveredEnums.featureModes &&
           discoveredProtocol.ext525001261
         ) {
@@ -598,6 +800,7 @@ export class SchemaRegistry {
     }
 
     const bundleSynced = Object.keys(discoveredRpcids).length > 0;
+    const ov = this.getOverrides();
     const synced: GeminiSchema = {
       buildLabel: bundleSynced ? wiz.buildLabel : "",
       syncedAt: new Date().toISOString(),
@@ -605,35 +808,47 @@ export class SchemaRegistry {
       rpcids: {
         ...BASELINE_RPCIDS,
         ...discoveredRpcids,
+        ...ov?.rpcids,
       },
-      processSessionPath,
-      waaApiKey,
+      wizKeys: {
+        ...BASELINE_WIZ_KEYS,
+        ...discoveredWizKeys,
+        ...ov?.wizKeys,
+      },
+      processSessionPath: ov?.processSessionPath ?? processSessionPath,
+      waaApiKey: ov?.waaApiKey ?? waaApiKey,
       enums: {
         featureModes: {
           ...BASELINE_ENUMS.featureModes,
           ...discoveredEnums.featureModes,
+          ...ov?.enums?.featureModes,
         },
         thinkingLevels: {
           ...BASELINE_ENUMS.thinkingLevels,
           ...discoveredEnums.thinkingLevels,
+          ...ov?.enums?.thinkingLevels,
         },
         modeCategories: {
           ...BASELINE_ENUMS.modeCategories,
           ...discoveredEnums.modeCategories,
+          ...ov?.enums?.modeCategories,
         },
       },
       protocol: {
         ext525001261: {
           ...BASELINE_PROTOCOL.ext525001261,
           ...discoveredProtocol.ext525001261,
+          ...ov?.protocol?.ext525001261,
         },
         streamGenerateReq: {
           ...BASELINE_PROTOCOL.streamGenerateReq,
           ...discoveredProtocol.streamGenerateReq,
+          ...ov?.protocol?.streamGenerateReq,
         },
         userStatus: {
           ...BASELINE_PROTOCOL.userStatus,
           ...discoveredProtocol.userStatus,
+          ...ov?.protocol?.userStatus,
         },
       },
     };

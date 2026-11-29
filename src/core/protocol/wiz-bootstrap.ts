@@ -1,4 +1,10 @@
 import { BrowserHttpClient } from "../transport/http-client.js";
+import {
+  BASELINE_WIZ_KEYS,
+  extractWizKeysFromBundle,
+  orderBundleUrls,
+  type WizKeyMap,
+} from "./schema-sync.js";
 
 export interface WizBootstrapData {
   at: string; // SNlM0e
@@ -83,10 +89,101 @@ export function extractBundleUrlsFromHtml(html: string): string[] {
   return [...new Set(matches)];
 }
 
+function getWizString(wiz: Record<string, unknown>, key: string): string {
+  const val = wiz[key];
+  return typeof val === "string" ? val : "";
+}
+
+function findWizValueByPattern(
+  wiz: Record<string, unknown>,
+  pattern: RegExp,
+): string {
+  for (const val of Object.values(wiz)) {
+    if (typeof val === "string" && pattern.test(val)) {
+      return val;
+    }
+  }
+  return "";
+}
+
+export function resolveWizBootstrapFields(
+  wiz: Record<string, unknown>,
+  bundleUrls: string[],
+  accountIndex = 0,
+  wizKeys?: Partial<WizKeyMap>,
+): WizBootstrapData {
+  const keys: WizKeyMap = { ...BASELINE_WIZ_KEYS, ...wizKeys };
+  const at = getWizString(wiz, keys.at);
+  const buildLabel =
+    getWizString(wiz, keys.buildLabel) ||
+    findWizValueByPattern(wiz, /^boq_gemini-web-uiserver_/);
+  const fSid = getWizString(wiz, keys.fSid);
+  const apiKey =
+    getWizString(wiz, keys.apiKey) ||
+    findWizValueByPattern(wiz, /^AIza[0-9A-Za-z_-]{20,}$/);
+  const serverToken = getWizString(wiz, keys.serverToken);
+  const paBaseUrl =
+    getWizString(wiz, keys.paBaseUrl) ||
+    findWizValueByPattern(wiz, /^https:\/\/geminiweb-pa\.clients6\.google\.com$/i) ||
+    "https://geminiweb-pa.clients6.google.com";
+  const uploadUrl =
+    getWizString(wiz, keys.uploadUrl) ||
+    findWizValueByPattern(wiz, /^https:\/\/push\.clients6\.google\.com\/upload\//i) ||
+    "https://push.clients6.google.com/upload/";
+  const pushId = getWizString(wiz, keys.pushId) || undefined;
+  const clientPctx = getWizString(wiz, keys.clientPctx) || undefined;
+  const locale = getWizString(wiz, keys.locale) || "en";
+  const gaiaId = getWizString(wiz, keys.gaiaId) || undefined;
+
+  return {
+    at,
+    buildLabel,
+    fSid,
+    apiKey,
+    serverToken,
+    paBaseUrl,
+    uploadUrl,
+    pushId,
+    clientPctx,
+    locale,
+    gaiaId,
+    accountIndex,
+    bundleUrls,
+    raw: wiz,
+  };
+}
+
+async function discoverWizKeysFromBundleUrls(
+  http: BrowserHttpClient,
+  bundleUrls: string[],
+): Promise<Partial<WizKeyMap>> {
+  const discovered: Partial<WizKeyMap> = {};
+  for (const url of orderBundleUrls(bundleUrls).slice(0, 2)) {
+    try {
+      const res = await http.request(url, {
+        method: "GET",
+        headers: { accept: "*/*" },
+        timeoutMs: 30_000,
+      });
+      if (!res.ok) continue;
+      const js = await res.text();
+      Object.assign(discovered, extractWizKeysFromBundle(js));
+      if (discovered.at && discovered.buildLabel) break;
+    } catch {
+      // continue to next bundle url
+    }
+  }
+  return discovered;
+}
+
+const checkedMissingAtBuilds = new Set<string>();
+
 export async function fetchWizBootstrap(
   http: BrowserHttpClient,
   accountIndex = 0,
+  options: { wizKeys?: Partial<WizKeyMap>; syncedBuildLabel?: string } = {},
 ): Promise<WizBootstrapData> {
+  let keys: WizKeyMap = { ...BASELINE_WIZ_KEYS, ...options.wizKeys };
   const prefix = accountIndex > 0 ? `/u/${accountIndex}` : "";
   const appUrl = `https://gemini.google.com${prefix}/app`;
   const faqUrl = `https://gemini.google.com${prefix}/faq`;
@@ -110,16 +207,21 @@ export async function fetchWizBootstrap(
   let wiz = parseWizGlobalDataFromHtml(appHtml);
   let bundleUrls = extractBundleUrlsFromHtml(appHtml);
 
-  const hasCoreTokens =
-    Boolean(wiz && typeof wiz.SNlM0e === "string" && wiz.SNlM0e) &&
-    Boolean(wiz && typeof wiz.cfb2h === "string" && wiz.cfb2h);
+  const readBuildLabel = (w: Record<string, unknown> | null): string =>
+    w
+      ? getWizString(w, keys.buildLabel) ||
+        findWizValueByPattern(w, /^boq_gemini-web-uiserver_/)
+      : "";
+
+  const hasCoreTokens = (w: Record<string, unknown> | null): boolean =>
+    Boolean(w && getWizString(w, keys.at)) && Boolean(readBuildLabel(w));
 
   const isLoginWall =
     !wiz &&
     (appHtml.includes("accounts.google.com/ServiceLogin") ||
       appHtml.includes("accounts.google.com/v3/signin"));
 
-  if (!hasCoreTokens && !isLoginWall) {
+  if (!hasCoreTokens(wiz) && !isLoginWall) {
     const faqRes = await http
       .request(faqUrl, {
         method: "GET",
@@ -158,49 +260,38 @@ export async function fetchWizBootstrap(
     );
   }
 
-  const at = typeof wiz.SNlM0e === "string" ? wiz.SNlM0e : "";
-  if (!at) {
+  // Only fetch JS bundles during bootstrap when buildLabel itself is unrecognized OR
+  // `at` is missing on an unseen buildLabel (avoids downloading ~5 MB JS on expired sessions).
+  const currentBuildLabel = readBuildLabel(wiz);
+  const shouldProbeBundleForKeys =
+    bundleUrls.length > 0 &&
+    (!currentBuildLabel ||
+      (!getWizString(wiz, keys.at) &&
+        currentBuildLabel !== options.syncedBuildLabel &&
+        !checkedMissingAtBuilds.has(currentBuildLabel)));
+
+  if (shouldProbeBundleForKeys) {
+    const discovered = await discoverWizKeysFromBundleUrls(http, bundleUrls);
+    if (Object.keys(discovered).length > 0) {
+      keys = { ...keys, ...discovered };
+    }
+    if (currentBuildLabel && !getWizString(wiz, keys.at)) {
+      if (checkedMissingAtBuilds.size >= 16) checkedMissingAtBuilds.clear();
+      checkedMissingAtBuilds.add(currentBuildLabel);
+    }
+  }
+
+  const resolved = resolveWizBootstrapFields(wiz, bundleUrls, accountIndex, keys);
+  if (!resolved.at) {
     throw new AuthRequiredError(
-      "Missing SNlM0e token in WIZ_global_data (session is logged out or expired).",
+      `Missing ${keys.at} token in WIZ_global_data (session is logged out or expired).`,
     );
   }
-
-  const buildLabel = typeof wiz.cfb2h === "string" ? wiz.cfb2h : "";
-  if (!buildLabel) {
+  if (!resolved.buildLabel) {
     throw new Error(
-      "Missing cfb2h buildLabel in WIZ_global_data (Gemini page bootstrap format may have changed).",
+      `Missing ${keys.buildLabel} buildLabel in WIZ_global_data (Gemini page bootstrap format may have changed).`,
     );
   }
-  const fSid = typeof wiz.FdrFJe === "string" ? wiz.FdrFJe : "";
-  const apiKey = typeof wiz.d2zJAe === "string" ? wiz.d2zJAe : "";
-  const serverToken = typeof wiz.PI9WOb === "string" ? wiz.PI9WOb : "";
-  const paBaseUrl =
-    typeof wiz.GK6dn === "string" && wiz.GK6dn
-      ? wiz.GK6dn
-      : "https://geminiweb-pa.clients6.google.com";
-  const uploadUrl =
-    typeof wiz.h1eoVe === "string" && wiz.h1eoVe
-      ? wiz.h1eoVe
-      : "https://push.clients6.google.com/upload/";
-  const pushId = typeof wiz.qKIAYe === "string" ? wiz.qKIAYe : undefined;
-  const clientPctx = typeof wiz.Ylro7b === "string" ? wiz.Ylro7b : undefined;
-  const locale = typeof wiz.TuX5cc === "string" && wiz.TuX5cc ? wiz.TuX5cc : "en";
-  const gaiaId = typeof wiz.S06Grb === "string" ? wiz.S06Grb : undefined;
 
-  return {
-    at,
-    buildLabel,
-    fSid,
-    apiKey,
-    serverToken,
-    paBaseUrl,
-    uploadUrl,
-    pushId,
-    clientPctx,
-    locale,
-    gaiaId,
-    accountIndex,
-    bundleUrls,
-    raw: wiz,
-  };
+  return resolved;
 }

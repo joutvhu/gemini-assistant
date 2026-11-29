@@ -17,11 +17,14 @@ import {
   extractProcessSessionPathFromBundle,
   extractProtocolFromBundle,
   extractRpcIdsFromBundle,
+  extractWizKeysFromBundle,
+  fetchWizBootstrap,
   fieldAsString,
   fieldAsSubMessage,
   findField,
   GeminiAssistantClient,
   GeminiRpcError,
+  getSchemaOverridesPath,
   getSessionsStorePath,
   LocalSessionStore,
   parseBatchExecuteResponse,
@@ -35,6 +38,8 @@ import {
   prepareGeminiMediaDownloadUrl,
   readInstalledDesktopProfile,
   refreshCookiesWithBrowserProfile,
+  resolveWizBootstrapFields,
+  SchemaRegistry,
   shouldProactivelyRotate,
 } from "../dist/index.js";
 
@@ -895,4 +900,126 @@ test("getSessionsStorePath isolates secondary accounts and listSessions enforces
     else process.env.GEMINI_ASSISTANT_HOME = origHome;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("extractWizKeysFromBundle and helper-agnostic extractProtocolFromBundle handle renamed keys and Closure helpers", () => {
+  const js = `
+    var zXy=class extends _.Xx{constructor(a){super();this.buildLabel=a}pQa(a){this.buildLabel&&a.setParam("bl",this.buildLabel)}};
+    var fSd=class extends _.Xx{constructor(){var a=_.Aa(_.Bb("NEW_FSID"));super();this.Zz=a}pQa(a){this.Zz&&a.setParam("f.sid",this.Zz)}};
+    var e=_.Aa(_.Bb("NEW_BL"));e&&c.oa(new zXy(e));
+    JAb(a).configure(_.Aa(_.Bb("NEW_AT")),_.Aa(_.Bb("NEW_GAIA")));
+    _.Xse=class{constructor(){_.u(_.iA);this.Aa=_.Cc(_.Bb("NEW_PA"),"");this.oa=_.Cc(_.Bb("NEW_APIKEY"),"")}};
+    (b=_.Cc(_.Bb("NEW_STOK"),""))&&(e["X-Server-Token"]=b);
+    e=_.Cc(_.Bb("NEW_UP"),"https://push.clients6.google.com/upload/");
+    var g=_.Dd(_.Bb("NEW_PUSH")),h=_.Dd(_.Bb("NEW_PCTX"));g={"Push-ID":g,"X-Tenant-Id":"bard-storage","X-Client-Pctx":h};
+    class Q{get languageCode(){return _.Cc(_.Bb("NEW_LOC"),"en")}}
+    _.kic=function(a,b,c){
+      (b==null?0:b.locale)!=null?f:_.Zz(a,11)?_.m(a,11):"en-US";
+      (b==null?0:b.modeVariantId)&&_.Yy(a,29,b.modeVariantId);
+      var t;q=(t=b==null?void 0:b.hub)!=null?t:_.Shc();_.Yy(a,17,q);
+      if(c=_.Cc(c("NEW_BL"),"")){let v;t=(v=_.Qw(a,hic,19))!=null?v:new hic;_.Yy(t,1,c)}
+    };
+    Pqd=function(a,b){var c=_.Qw(b,Mqd,22),d=_.Qw(b,_.Lqd,27),h=_.Rr(b,_.Jqd,19,void 0).map(H=>_.pqd(H,a.lja)),q,t=!((q=_.Zz(b,21))==null||!q.includes(107));d=_.Aqd(d,h,t);var x,D;return Object.assign({},{BQg:(D=(x=_.Rr(b,_.Hqd,23,void 0))==null?void 0:x.map(kqd))!=null?D:[]})}\n
+    return this.Aa.fetch(b).pipe(_.Zz("GetUserStatus"),_.r(b=>Pqd(this,b)));
+  `;
+
+  const wizKeys = extractWizKeysFromBundle(js);
+  assert.equal(wizKeys.at, "NEW_AT");
+  assert.equal(wizKeys.gaiaId, "NEW_GAIA");
+  assert.equal(wizKeys.buildLabel, "NEW_BL");
+  assert.equal(wizKeys.fSid, "NEW_FSID");
+  assert.equal(wizKeys.paBaseUrl, "NEW_PA");
+  assert.equal(wizKeys.apiKey, "NEW_APIKEY");
+  assert.equal(wizKeys.serverToken, "NEW_STOK");
+  assert.equal(wizKeys.uploadUrl, "NEW_UP");
+  assert.equal(wizKeys.pushId, "NEW_PUSH");
+  assert.equal(wizKeys.clientPctx, "NEW_PCTX");
+  assert.equal(wizKeys.locale, "NEW_LOC");
+
+  const proto = extractProtocolFromBundle(js);
+  assert.equal(proto.ext525001261?.locale, 11);
+  assert.equal(proto.ext525001261?.modeVariantId, 29);
+  assert.equal(proto.ext525001261?.buildLabelContainer, 19);
+  assert.equal(proto.userStatus?.modesList, 19);
+  assert.equal(proto.userStatus?.accountCapabilities, 21);
+  assert.equal(proto.userStatus?.tools, 23);
+  assert.equal(proto.userStatus?.policyRoot, 27);
+});
+
+test("resolveWizBootstrapFields uses custom wizKeys, value-pattern fallbacks, and SchemaRegistry respects schema-overrides.json", () => {
+  const resolved = resolveWizBootstrapFields(
+    {
+      RENAMED_AT: "at_val",
+      RENAMED_BL: "boq_gemini-web-uiserver_20261201.01_p0",
+      RENAMED_API: "AIzaSyTestKey123456789012345",
+      RENAMED_UP: "https://push.clients6.google.com/upload/",
+      RENAMED_PA: "https://geminiweb-pa.clients6.google.com",
+    },
+    [],
+    0,
+    { at: "RENAMED_AT" },
+  );
+  assert.equal(resolved.at, "at_val");
+  assert.equal(resolved.buildLabel, "boq_gemini-web-uiserver_20261201.01_p0");
+  assert.equal(resolved.apiKey, "AIzaSyTestKey123456789012345");
+  assert.equal(resolved.uploadUrl, "https://push.clients6.google.com/upload/");
+  assert.equal(resolved.paBaseUrl, "https://geminiweb-pa.clients6.google.com");
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gem-ov-test-"));
+  const origHome = process.env.GEMINI_ASSISTANT_HOME;
+  process.env.GEMINI_ASSISTANT_HOME = tmpDir;
+  try {
+    const ovPath = getSchemaOverridesPath();
+    fs.writeFileSync(
+      ovPath,
+      JSON.stringify({
+        rpcids: { ListConversations: "NewRpc1" },
+        wizKeys: { at: "OvAtKey" },
+        protocol: { userStatus: { policyRoot: 29 } },
+      }),
+      "utf8",
+    );
+    const reg = new SchemaRegistry(path.join(tmpDir, "schema-cache.json"), ovPath);
+    assert.equal(reg.getRpcId("ListConversations"), "NewRpc1");
+    assert.equal(reg.getWizKeys().at, "OvAtKey");
+    assert.equal(reg.getProtocol().userStatus.policyRoot, 29);
+  } finally {
+    if (origHome === undefined) delete process.env.GEMINI_ASSISTANT_HOME;
+    else process.env.GEMINI_ASSISTANT_HOME = origHome;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("fetchWizBootstrap skips bundle download on expired session when syncedBuildLabel already matches", async () => {
+  const requestedUrls: string[] = [];
+  const fakeHttp = {
+    request: async (url: string) => {
+      requestedUrls.push(url);
+      const html = `
+        <script>window.WIZ_global_data = {"cfb2h":"boq_gemini-web-uiserver_20261125.05_p0"};</script>
+        <script src="https://gemini.gstatic.com/_/mss/boq-gemini-web-uiserver/_/js/k=test/m=vLefie"></script>
+      `;
+      return {
+        status: 200,
+        ok: true,
+        headers: new Headers(),
+        body: null,
+        text: async () => html,
+        bytes: async () => Buffer.from(html),
+        dispose: () => {},
+      };
+    },
+  } as unknown as Parameters<typeof fetchWizBootstrap>[0];
+
+  await assert.rejects(
+    () =>
+      fetchWizBootstrap(fakeHttp, 0, {
+        syncedBuildLabel: "boq_gemini-web-uiserver_20261125.05_p0",
+      }),
+    /Missing SNlM0e token/,
+  );
+  assert.equal(
+    requestedUrls.some((u) => u.includes("m=vLefie")),
+    false,
+  );
 });

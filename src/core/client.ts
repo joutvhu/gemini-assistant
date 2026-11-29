@@ -296,7 +296,10 @@ export class GeminiAssistantClient {
         `Missing Google session cookies (${summary.missingRecommended.join(", ")}). Run \`gemini-assistant auth login\` or \`auth import\`.`,
       );
     }
-    const wiz = await fetchWizBootstrap(this.http, this.accountIndex);
+    const wiz = await fetchWizBootstrap(this.http, this.accountIndex, {
+      wizKeys: this.schemaRegistry.getWizKeys(),
+      syncedBuildLabel: this.schemaRegistry.getSchema().buildLabel,
+    });
     this.wizCache = wiz;
     this.wizCachedAt = Date.now();
     await this.schemaRegistry.syncForBootstrap(this.http, wiz);
