@@ -1,4 +1,5 @@
 import type {
+  GeneratedArtifact,
   GeneratedImage,
   GeneratedMedia,
   PendingGenerationTask,
@@ -160,7 +161,7 @@ export function extractImagesFromCand12(f12: unknown): GeneratedImage[] {
         for (const item of node) scan(item, depth + 1);
       } else if (typeof node === "object") {
         for (const [k, val] of Object.entries(node as Record<string, unknown>)) {
-          if (k === "87" || k === "60") continue;
+          if (k === "87" || k === "60" || k === "57") continue;
           scan(val, depth + 1);
         }
       }
@@ -410,10 +411,58 @@ export function extractPendingTaskFromStatusContainer(
   return undefined;
 }
 
+export function unwrapArtifactCodeFence(
+  rawContent: string,
+  artifactKind?: number,
+): string {
+  const trimmed = rawContent.trim();
+  const match = trimmed.match(/^```[^\r\n]*\r?\n([\s\S]*?)\r?\n```$/);
+  if (!match) return rawContent;
+  const inner = match[1]!;
+  // Code artifacts (kind === 2) are wrapped in a single outer ```lang ... ``` fence.
+  // For non-code documents, only unwrap if there are no inner fence markers.
+  if (artifactKind === 2 || !/\r?\n```/.test(inner)) {
+    return inner;
+  }
+  return rawContent;
+}
+
+export function extractArtifactsFromCandidate(
+  cand: unknown[],
+): GeneratedArtifact[] {
+  const out: GeneratedArtifact[] = [];
+  const block = cand[30];
+  if (Array.isArray(block)) {
+    for (const item of block) {
+      if (!Array.isArray(item)) continue;
+      const id = typeof item[0] === "string" ? item[0] : "";
+      const title =
+        typeof item[2] === "string" && item[2] ? item[2] : undefined;
+      const altContent =
+        Array.isArray(item[14]) && typeof item[14][0] === "string"
+          ? item[14][0]
+          : "";
+      const rawContent =
+        typeof item[4] === "string" && item[4].length > 0
+          ? item[4]
+          : altContent;
+      const filename =
+        typeof item[9] === "string" && item[9] ? item[9] : undefined;
+      const kind = typeof item[10] === "number" ? item[10] : undefined;
+      const content = unwrapArtifactCodeFence(rawContent, kind);
+      if (id || content) {
+        out.push({ id, title, filename, content });
+      }
+    }
+  }
+  return out;
+}
+
 export function stripMediaAndImagePlaceholders(
   text: string,
   images: GeneratedImage[],
   media: GeneratedMedia[],
+  artifacts: GeneratedArtifact[] = [],
 ): string {
   let out = text;
   if (images.length > 0) {
@@ -435,6 +484,17 @@ export function stripMediaAndImagePlaceholders(
       )
       .replace(
         /https?:\/\/googleusercontent\.com\/generated_(?:music|video)_content\/[^\s)\]"'<>]+/gi,
+        "",
+      );
+  }
+  if (artifacts.length > 0) {
+    out = out
+      .replace(
+        /!?\[[^\]]*\]\(https?:\/\/googleusercontent\.com\/immersive_entry_chip\/[^\s)\]"'<>]+\)/gi,
+        "",
+      )
+      .replace(
+        /https?:\/\/googleusercontent\.com\/immersive_entry_chip\/[^\s)\]"'<>]+/gi,
         "",
       );
   }

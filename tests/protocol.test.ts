@@ -1023,3 +1023,72 @@ test("fetchWizBootstrap skips bundle download on expired session when syncedBuil
     false,
   );
 });
+
+test("parseStreamGenerateResponse and parseListConversationTurnsResponse extract Canvas cand[30] artifacts, unwrap code fences, and strip immersive_entry_chip", () => {
+  const htmlBody = "<!DOCTYPE html>\n<html><body><h1>SÓNG</h1></body></html>";
+  const fencedHtml = `\`\`\`html\n${htmlBody}\n\`\`\``;
+  const cand = new Array(31).fill(null);
+  cand[0] = "rc_canvas_1";
+  cand[1] = [
+    "Here is your webpage.\n\nhttp://googleusercontent.com/immersive_entry_chip/0\n\nEnjoy!",
+  ];
+  cand[12] = [
+    {
+      "8": [],
+      "57": [
+        [
+          ["http://googleusercontent.com/immersive_entry_chip/0"],
+          "c_canv1_index.html",
+          null,
+          "SÓNG Roastery",
+          null,
+          [1795943656, 0],
+          null,
+          2,
+        ],
+      ],
+    },
+  ];
+  cand[30] = [
+    [
+      "c_canv1_index.html",
+      null,
+      "SÓNG Roastery",
+      null,
+      fencedHtml,
+      null,
+      null,
+      null,
+      null,
+      "index.html",
+      2,
+    ],
+  ];
+
+  const inner = [null, ["c_canv1", "r_canv1"], null, null, [cand]];
+  const frame = JSON.stringify([["wrb.fr", null, JSON.stringify(inner)]]);
+  const res = parseStreamGenerateResponse(
+    `)]}'\n\n${frame.length}\n${frame}`,
+    "56fdd199312815e2",
+  );
+  assert.equal(res.text, "Here is your webpage.\n\nEnjoy!");
+  assert.equal(res.images, undefined);
+  assert.equal(res.artifacts.length, 1);
+  assert.equal(res.artifacts[0].id, "c_canv1_index.html");
+  assert.equal(res.artifacts[0].title, "SÓNG Roastery");
+  assert.equal(res.artifacts[0].filename, "index.html");
+  assert.equal(res.artifacts[0].content, htmlBody);
+
+  const rawTurn = [
+    ["c_canv1", "r_canv1"],
+    null,
+    [["Design a cafe site"], 2, null, 1, "56fdd199312815e2"],
+    [[cand]],
+  ];
+  const parsedTurns = parseListConversationTurnsResponse([[rawTurn]], "c_canv1");
+  assert.equal(parsedTurns.turns.length, 1);
+  assert.equal(parsedTurns.turns[0].responseText, "Here is your webpage.\n\nEnjoy!");
+  assert.equal(parsedTurns.turns[0].artifacts?.length, 1);
+  assert.equal(parsedTurns.turns[0].artifacts?.[0].content, htmlBody);
+});
+

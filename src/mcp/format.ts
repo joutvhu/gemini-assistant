@@ -336,6 +336,9 @@ export function formatMcpSessionHistory(
         answer: t.responseText,
         ...(mode ? { mode } : {}),
         ...(t.pendingTask ? { pendingTask: t.pendingTask } : {}),
+        ...(t.artifacts && t.artifacts.length > 0
+          ? { artifacts: t.artifacts }
+          : {}),
         ...(t.images && t.images.length > 0
           ? { images: t.images.map(formatMcpImageItem) }
           : {}),

@@ -345,6 +345,11 @@ export function createCliProgram(): Command {
               `* [${m.kind}] ${m.filename ?? ""} (${m.mimeType ?? "?"}) ${m.downloadUrl ?? m.url}`,
             );
           }
+          for (const a of t.artifacts ?? []) {
+            console.log(
+              `* [artifact] ${a.title ?? a.filename ?? a.id} (${a.content.length} chars)`,
+            );
+          }
         }
       });
     });

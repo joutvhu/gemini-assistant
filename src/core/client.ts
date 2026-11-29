@@ -904,10 +904,14 @@ export class GeminiAssistantClient {
             const hasResult =
               (matchingTurn.media && matchingTurn.media.length > 0) ||
               (matchingTurn.images && matchingTurn.images.length > 0) ||
+              (matchingTurn.artifacts && matchingTurn.artifacts.length > 0) ||
               Boolean(matchingTurn.responseText);
             if (hasResult) {
               result.text = matchingTurn.responseText;
               result.choiceId = matchingTurn.choiceId ?? result.choiceId;
+              if (matchingTurn.artifacts?.length) {
+                result.artifacts = matchingTurn.artifacts;
+              }
               if (matchingTurn.images?.length) result.images = matchingTurn.images;
               if (matchingTurn.media?.length) result.media = matchingTurn.media;
               finalPendingTask = undefined;

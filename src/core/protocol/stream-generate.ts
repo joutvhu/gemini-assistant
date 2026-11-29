@@ -7,6 +7,7 @@ import {
   ProtocolDriftError,
 } from "./batchexecute.js";
 import {
+  extractArtifactsFromCandidate,
   extractImagesFromCand12,
   extractMediaFromCand12,
   extractPendingTaskFromStatusContainer,
@@ -108,26 +109,21 @@ function extractThoughts(cand: unknown[]): string | undefined {
   return undefined;
 }
 
-function extractArtifacts(cand: unknown[]): GeneratedArtifact[] {
-  const out: GeneratedArtifact[] = [];
-  const block = cand[30];
-  if (Array.isArray(block)) {
-    for (const item of block) {
-      if (!Array.isArray(item)) continue;
-      const id = typeof item[0] === "string" ? item[0] : "";
-      const title = typeof item[2] === "string" ? item[2] : undefined;
-      const content = typeof item[4] === "string" ? item[4] : "";
-      const filename = typeof item[9] === "string" ? item[9] : undefined;
-      if (id || content) {
-        out.push({ id, title, filename, content });
-      }
-    }
-  }
-  return out;
-}
-
 function extractImages(cand: unknown[]): GeneratedImage[] {
   return extractImagesFromCand12(cand[12]);
+}
+
+function selectPrimaryCandidate(candidates: unknown[]): unknown[] | null {
+  for (const c of candidates) {
+    if (!Array.isArray(c)) continue;
+    const textArr = asArray(c[1]);
+    const hasText =
+      textArr && typeof textArr[0] === "string" && textArr[0].length > 0;
+    const hasArts = Array.isArray(c[30]) && c[30].length > 0;
+    const hasCand12 = c[12] != null;
+    if (hasText || hasArts || hasCand12) return c;
+  }
+  return asArray(candidates[0]);
 }
 
 export function parseStreamGenerateResponse(
@@ -145,7 +141,7 @@ export function parseStreamGenerateResponse(
   let pendingTask: PendingGenerationTask | undefined;
   let rpcErrorCode: number | undefined;
   let sawWrbFrame = false;
-  const artifacts: GeneratedArtifact[] = [];
+  const artifactMap = new Map<string, GeneratedArtifact>();
   const imagesByUrl = new Map<string, GeneratedImage>();
   const mediaByKey = new Map<string, GeneratedMedia>();
   const textPlaceholders: string[] = [];
@@ -199,7 +195,7 @@ export function parseStreamGenerateResponse(
 
       const candidates = asArray(root[4]);
       if (candidates && candidates.length > 0) {
-        const first = asArray(candidates[0]);
+        const first = selectPrimaryCandidate(candidates);
         if (first) {
           if (typeof first[0] === "string" && first[0]) choiceId = first[0];
           const textArr = asArray(first[1]);
@@ -231,11 +227,18 @@ export function parseStreamGenerateResponse(
           }
           const thoughts = extractThoughts(first);
           if (thoughts) latestThoughts = thoughts;
-          const arts = extractArtifacts(first);
-          if (arts.length > 0) {
-            artifacts.length = 0;
-            artifacts.push(...arts);
-          }
+          const arts = extractArtifactsFromCandidate(first);
+          arts.forEach((a, idx) => {
+            const key = a.id || a.filename || String(idx);
+            const prev = artifactMap.get(key);
+            artifactMap.set(key, {
+              ...(prev ?? {}),
+              ...a,
+              title: a.title ?? prev?.title,
+              filename: a.filename ?? prev?.filename,
+              content: a.content || prev?.content || "",
+            });
+          });
           const imgs = extractImages(first);
           for (const img of imgs) {
             const prev = imagesByUrl.get(img.url);
@@ -297,7 +300,14 @@ export function parseStreamGenerateResponse(
     });
   }
 
-  latestText = stripMediaAndImagePlaceholders(latestText, images, media);
+  const artifacts = [...artifactMap.values()];
+
+  latestText = stripMediaAndImagePlaceholders(
+    latestText,
+    images,
+    media,
+    artifacts,
+  );
 
   if (latestText || artifacts.length > 0 || images.length > 0 || media.length > 0) {
     pendingTask = undefined;
@@ -344,7 +354,7 @@ function resolveAdaptiveTimeoutMs(req: StreamGenerateRequest): number {
   );
   if (Number.isFinite(envTimeout) && envTimeout > 0) return envTimeout;
   const hasHeavyTool = req.featureModeIds?.some((id) =>
-    [1, 11, 14, 21].includes(id),
+    [1, 2, 11, 14, 21].includes(id),
   );
   const isDeepThink = req.thinkingLevel === 3;
   if (hasHeavyTool || isDeepThink) {
@@ -468,6 +478,14 @@ export async function runStreamGenerateTurn(
     !parsed.media?.length &&
     !parsed.pendingTask
   ) {
+    if (parsed.conversationId) {
+      const thoughtHint = parsed.thoughts
+        ? ` Thoughts were received (${parsed.thoughts.length} chars), so Gemini likely aborted generation mid-turn.`
+        : "";
+      throw new Error(
+        `Gemini returned an empty response for session ${parsed.conversationId} (no text, artifacts, images, or media).${thoughtHint} Please retry.`,
+      );
+    }
     throw new ProtocolDriftError(
       `StreamGenerate returned no text/artifacts/images/media. Response preview: ${bodyText.slice(0, 350)}`,
     );

@@ -405,4 +405,34 @@ test("formatMcpAskResponse and formatMcpSessionHistory format media[] and pendin
   });
   const histTurns = histOut.turns as Record<string, unknown>[];
   assert.equal((histTurns[0].media as Record<string, unknown>[])[0].width, 1280);
+
+  const canvasHistOut = formatMcpSessionHistory({
+    conversationId: "c_canv1",
+    nextCursor: null,
+    turns: [
+      {
+        conversationId: "c_canv1",
+        responseId: "r_canv1",
+        prompt: "Make webpage",
+        responseText: "Created.",
+        artifacts: [
+          {
+            id: "c_canv1_index.html",
+            title: "My Page",
+            filename: "index.html",
+            content: "<!DOCTYPE html><html></html>",
+          },
+        ],
+      },
+    ],
+  });
+  const canvasTurns = canvasHistOut.turns as Record<string, unknown>[];
+  assert.deepEqual(canvasTurns[0].artifacts, [
+    {
+      id: "c_canv1_index.html",
+      title: "My Page",
+      filename: "index.html",
+      content: "<!DOCTYPE html><html></html>",
+    },
+  ]);
 });

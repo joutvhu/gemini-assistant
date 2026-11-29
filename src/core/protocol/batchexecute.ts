@@ -1,11 +1,13 @@
 import { BrowserHttpClient } from "../transport/http-client.js";
 import {
+  extractArtifactsFromCandidate,
   extractImagesFromCand12,
   extractMediaFromCand12,
   extractPendingTaskFromStatusContainer,
   stripMediaAndImagePlaceholders,
 } from "./media-parse.js";
 import type {
+  GeneratedArtifact,
   GeneratedImage,
   GeneratedMedia,
   PendingGenerationTask,
@@ -146,6 +148,7 @@ export interface ConversationTurn {
   prompt: string;
   responseText: string;
   modeId?: string;
+  artifacts?: GeneratedArtifact[];
   images?: GeneratedImage[];
   media?: GeneratedMedia[];
   pendingTask?: PendingGenerationTask;
@@ -746,9 +749,10 @@ export function parseListConversationTurnsResponse(
       choices.find(
         (c): c is unknown[] =>
           Array.isArray(c) &&
-          Array.isArray(c[1]) &&
-          typeof c[1][0] === "string" &&
-          c[1][0].length > 0,
+          ((Array.isArray(c[1]) &&
+            typeof c[1][0] === "string" &&
+            c[1][0].length > 0) ||
+            (Array.isArray(c[30]) && c[30].length > 0)),
       ) ?? (Array.isArray(choices[0]) ? choices[0] : []);
     const choiceId =
       typeof selectedChoice[0] === "string" ? selectedChoice[0] : undefined;
@@ -756,16 +760,23 @@ export function parseListConversationTurnsResponse(
     const rawResponseText =
       typeof textParts[0] === "string" ? textParts[0] : "";
 
+    const artifacts = extractArtifactsFromCandidate(selectedChoice);
     const images = extractImagesFromCand12(selectedChoice[12]);
     const media = extractMediaFromCand12(selectedChoice[12]);
     const responseText = stripMediaAndImagePlaceholders(
       rawResponseText,
       images,
       media,
+      artifacts,
     );
 
     let pendingTask: PendingGenerationTask | undefined;
-    if (!responseText && images.length === 0 && media.length === 0) {
+    if (
+      !responseText &&
+      artifacts.length === 0 &&
+      images.length === 0 &&
+      media.length === 0
+    ) {
       const task = extractPendingTaskFromStatusContainer(respBlock[4]);
       if (task) pendingTask = task;
     }
@@ -777,6 +788,7 @@ export function parseListConversationTurnsResponse(
       prompt,
       responseText,
       modeId,
+      ...(artifacts.length > 0 ? { artifacts } : {}),
       ...(images.length > 0 ? { images } : {}),
       ...(media.length > 0 ? { media } : {}),
       ...(pendingTask ? { pendingTask } : {}),
@@ -828,6 +840,7 @@ export async function listConversationTurns(
       (t) =>
         !t.prompt &&
         !t.responseText &&
+        !t.artifacts?.length &&
         !t.images?.length &&
         !t.media?.length &&
         !t.pendingTask,
