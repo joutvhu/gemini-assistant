@@ -252,12 +252,20 @@ export function createGeminiMcpServer(accountIndex = 0): McpServer {
           .string()
           .optional()
           .describe(
-            "Optional Gemini tool/feature mode: search, canvas, image, deep_research, guided_learning, video, music",
+            "Optional Gemini tool/feature mode: search, canvas, image, deep_research, guided_learning, video, music, slides, dashboard, web_page, mind_map, timeline, quiz, flash_cards, infographic, storybook",
           ),
         files: z
           .array(z.string().min(1))
           .optional()
           .describe("Optional local file paths to upload and attach (e.g. documents, reference images for editing/img2video)"),
+        notebooks: z
+          .array(z.string().min(1))
+          .optional()
+          .describe("Optional Gemini Notebook IDs (notebooks/... or UUID) to attach as context"),
+        gem: z
+          .string()
+          .optional()
+          .describe("Optional Gem / Bot ID or title to invoke"),
         alias: z
           .string()
           .optional()
@@ -322,6 +330,8 @@ export function createGeminiMcpServer(accountIndex = 0): McpServer {
         thinkingLevel,
         tool,
         files,
+        notebooks,
+        gem,
         alias,
         systemInstruction,
         includeThoughts,
@@ -375,6 +385,8 @@ export function createGeminiMcpServer(accountIndex = 0): McpServer {
           thinkingLevel,
           tool,
           files,
+          notebooks,
+          gem,
           alias,
           systemInstruction,
           includeThoughts,

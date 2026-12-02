@@ -404,9 +404,11 @@ export function createCliProgram(): Command {
     )
     .option(
       "--tool <tool>",
-      "Tool/feature mode (search, canvas, image, deep_research, guided_learning, video, music)",
+      "Tool/feature mode (search, canvas, image, deep_research, guided_learning, video, music, slides, dashboard, web_page, mind_map, timeline, quiz, flash_cards, infographic, storybook)",
     )
     .option("-f, --file <paths...>", "Local file(s) to upload and attach")
+    .option("--notebook <ids...>", "Notebook ID(s) (notebooks/... or UUID) to attach as context")
+    .option("--gem <idOrTitle>", "Gem / Bot ID or title to run the prompt with")
     .option("--alias <alias>", "Assign a friendly local alias to this session")
     .option("--system <instruction>", "Optional system instruction prefix")
     .option("--thoughts", "Include reasoning/thoughts when available", false)
@@ -429,6 +431,8 @@ export function createCliProgram(): Command {
         thinkingLevel: opts.thinking,
         tool: opts.tool,
         files: opts.file,
+        notebooks: opts.notebook,
+        gem: opts.gem,
         alias: opts.alias,
         systemInstruction: opts.system,
         includeThoughts: Boolean(opts.thoughts),
@@ -616,6 +620,222 @@ export function createCliProgram(): Command {
         ? await client.detectWatermark(inputPath)
         : await client.removeWatermark(inputPath, opts.output);
       printOutput(res, opts.json);
+    });
+
+  // --- notebooks ---
+  const notebooksCmd = program
+    .command("notebooks")
+    .description("List Gemini Notebooks");
+
+  notebooksCmd
+    .command("list")
+    .description("List notebooks on your account")
+    .option("--json", "Output JSON")
+    .action(async (opts, cmd) => {
+      const client = new GeminiAssistantClient(getAccountIndex(cmd));
+      const notebooks = await client.listNotebooks();
+      printOutput({ notebooks }, opts.json, () => {
+        if (notebooks.length === 0) {
+          console.log("No notebooks found.");
+          return;
+        }
+        for (const n of notebooks) {
+          console.log(
+            `${n.id} — ${n.title}${n.updatedAt ? ` (${n.updatedAt})` : ""}`,
+          );
+        }
+      });
+    });
+
+  // --- gems ---
+  const gemsCmd = program
+    .command("gems")
+    .description("List Gemini Gems (Bots)");
+
+  gemsCmd
+    .command("list")
+    .description("List custom and premade Gems")
+    .option("--filter <type>", "all | user | premade", "all")
+    .option("--json", "Output JSON")
+    .action(async (opts, cmd) => {
+      const client = new GeminiAssistantClient(getAccountIndex(cmd));
+      const filter =
+        opts.filter === "user" || opts.filter === "premade"
+          ? opts.filter
+          : "all";
+      const gems = await client.listGems(filter);
+      printOutput({ gems }, opts.json, () => {
+        if (gems.length === 0) {
+          console.log("No gems found.");
+          return;
+        }
+        for (const g of gems) {
+          const pin = g.isPinned ? " [pinned]" : "";
+          console.log(
+            `${g.id} [${g.source}]${pin} — ${g.title}${g.description ? ` — ${g.description}` : ""}`,
+          );
+        }
+      });
+    });
+
+  // --- tasks (Scheduled actions) ---
+  const tasksCmd = program
+    .command("tasks")
+    .description("Manage Gemini Scheduled Tasks");
+
+  tasksCmd
+    .command("list")
+    .description("List all scheduled tasks")
+    .option("--json", "Output JSON")
+    .action(async (opts, cmd) => {
+      const client = new GeminiAssistantClient(getAccountIndex(cmd));
+      const tasks = await client.listTasks();
+      printOutput({ tasks }, opts.json, () => {
+        if (tasks.length === 0) {
+          console.log("No scheduled tasks found.");
+          return;
+        }
+        for (const t of tasks) {
+          console.log(
+            `${t.taskId} [${t.status}] — ${t.title ?? t.query ?? "(Untitled task)"}`,
+          );
+        }
+      });
+    });
+
+  tasksCmd
+    .command("show <taskId>")
+    .description("Show details of a scheduled task")
+    .option("--json", "Output JSON")
+    .action(async (taskId, opts, cmd) => {
+      const client = new GeminiAssistantClient(getAccountIndex(cmd));
+      const task = await client.getTask(taskId);
+      printOutput({ task }, opts.json, () => {
+        if (!task) {
+          console.log(`Task ${taskId} not found.`);
+          return;
+        }
+        console.log(`${task.taskId} [${task.status}]`);
+        if (task.title) console.log(`Title:   ${task.title}`);
+        if (task.query) console.log(`Prompt:  ${task.query}`);
+        if (task.schedule) {
+          console.log(`Schedule: ${JSON.stringify(task.schedule)}`);
+        }
+      });
+    });
+
+  tasksCmd
+    .command("create <prompt>")
+    .description("Create a scheduled task")
+    .option("--title <title>", "Optional task title")
+    .option("-s, --session <idOrAlias>", "Optional conversationId or local alias")
+    .option("--hour <n>", "Hour of day (0-23)", "9")
+    .option("--minute <n>", "Minute of hour (0-59)", "0")
+    .option("--days <list>", "Comma-separated ISO days of week (1=Mon..7=Sun)")
+    .option("--every <n>", "Repeat interval", "1")
+    .option("--unit <n>", "Frequency unit enum (default 5)", "5")
+    .option("--timezone <tz>", "IANA timezone")
+    .option("--json", "Output JSON")
+    .action(async (prompt, opts, cmd) => {
+      const client = new GeminiAssistantClient(getAccountIndex(cmd));
+      const sessionId = opts.session
+        ? client.localSessions.resolveConversationId(opts.session)
+        : undefined;
+      const daysOfWeek = opts.days
+        ? String(opts.days)
+            .split(",")
+            .map((x) => Number.parseInt(x.trim(), 10))
+            .filter((n) => Number.isFinite(n) && n >= 1 && n <= 7)
+        : undefined;
+      const task = await client.createTask({
+        prompt,
+        title: opts.title,
+        conversationId: sessionId,
+        hours: Number.parseInt(opts.hour, 10),
+        minutes: Number.parseInt(opts.minute, 10),
+        daysOfWeek,
+        every: Number.parseInt(opts.every, 10) || 1,
+        frequencyUnit: Number.parseInt(opts.unit, 10) || 5,
+        timezone: opts.timezone,
+      });
+      printOutput({ task }, opts.json, () => {
+        console.log(
+          task
+            ? `Created task ${task.taskId} [${task.status}]: ${task.title ?? task.query ?? prompt}`
+            : "Task created.",
+        );
+      });
+    });
+
+  tasksCmd
+    .command("pause <taskId>")
+    .description("Pause a scheduled task")
+    .option("--json", "Output JSON")
+    .action(async (taskId, opts, cmd) => {
+      const client = new GeminiAssistantClient(getAccountIndex(cmd));
+      const task = await client.pauseTask(taskId);
+      printOutput({ taskId, task, paused: true }, opts.json, () => {
+        console.log(`Paused task ${taskId}.`);
+      });
+    });
+
+  tasksCmd
+    .command("resume <taskId>")
+    .description("Resume a paused scheduled task")
+    .option("--json", "Output JSON")
+    .action(async (taskId, opts, cmd) => {
+      const client = new GeminiAssistantClient(getAccountIndex(cmd));
+      const task = await client.resumeTask(taskId);
+      printOutput({ taskId, task, resumed: true }, opts.json, () => {
+        console.log(`Resumed task ${taskId}.`);
+      });
+    });
+
+  tasksCmd
+    .command("delete <taskId>")
+    .description("Delete a scheduled task")
+    .option("--json", "Output JSON")
+    .action(async (taskId, opts, cmd) => {
+      const client = new GeminiAssistantClient(getAccountIndex(cmd));
+      await client.deleteTask(taskId);
+      printOutput({ taskId, deleted: true }, opts.json, () => {
+        console.log(`Deleted task ${taskId}.`);
+      });
+    });
+
+  // --- memories ---
+  const memoriesCmd = program
+    .command("memories")
+    .description("List or delete Gemini saved memories");
+
+  memoriesCmd
+    .command("list")
+    .description("List saved Gemini memories")
+    .option("--json", "Output JSON")
+    .action(async (opts, cmd) => {
+      const client = new GeminiAssistantClient(getAccountIndex(cmd));
+      const memories = await client.listMemories();
+      printOutput({ memories }, opts.json, () => {
+        if (memories.length === 0) {
+          console.log("No memories found.");
+          return;
+        }
+        for (const m of memories) {
+          console.log(`${m.id} — ${m.text}`);
+        }
+      });
+    });
+
+  memoriesCmd
+    .command("delete <memoryId>")
+    .description("Delete a saved memory by ID")
+    .option("--json", "Output JSON")
+    .action(async (memoryId, opts, cmd) => {
+      const client = new GeminiAssistantClient(getAccountIndex(cmd));
+      await client.deleteMemory(memoryId);
+      printOutput({ memoryId, deleted: true }, opts.json, () => {
+        console.log(`Deleted memory ${memoryId}.`);
+      });
     });
 
   // --- interactive chat ---

@@ -63,6 +63,7 @@ export function inspectProtocolSubfieldHits(safeJs, blKey = BASELINE_WIZ_KEYS.bu
     modeId: false,
     locale: false,
     isTemporaryChat: false,
+    clientCapabilities: false,
     modeCategory: false,
     thinkingLevel: false,
     hub: false,
@@ -78,9 +79,9 @@ export function inspectProtocolSubfieldHits(safeJs, blKey = BASELINE_WIZ_KEYS.bu
       Math.max(0, kicIdx - 1200),
       Math.min(safeJs.length, kicIdx + 800),
     );
-    extHits.modeId = /b\.modeId\)&&([a-zA-Z0-9_$.]+)\(a,b\.modeId\)/.test(slice);
+    extHits.modeId = /b\.modeId\)\s*&&\s*([a-zA-Z0-9_$.]+)\(a,b\.modeId\)/.test(slice);
     extHits.isTemporaryChat =
-      /b\.isTemporaryChat\)!==void 0&&([a-zA-Z0-9_$.]+)\(a,b\.isTemporaryChat\)/.test(
+      /b\.isTemporaryChat\)!==void 0\s*&&\s*([a-zA-Z0-9_$.]+)\(a,b\.isTemporaryChat\)/.test(
         slice,
       );
     extHits.modeCategory =
@@ -92,11 +93,11 @@ export function inspectProtocolSubfieldHits(safeJs, blKey = BASELINE_WIZ_KEYS.bu
         slice,
       );
     extHits.modeVariantId =
-      /b\.modeVariantId\)&&_\.[a-zA-Z0-9_$]+\(a,(\d+),b\.modeVariantId\)/.test(
+      /b\.modeVariantId\)\s*&&\s*_\.[a-zA-Z0-9_$]+\(a,(\d+),b\.modeVariantId\)/.test(
         slice,
       );
     extHits.routingVariantId =
-      /b\.routingVariantId\)&&_\.[a-zA-Z0-9_$]+\(a,(\d+),b\.routingVariantId\)/.test(
+      /b\.routingVariantId\)\s*&&\s*_\.[a-zA-Z0-9_$]+\(a,(\d+),b\.routingVariantId\)/.test(
         slice,
       );
     extHits.hub =
@@ -112,23 +113,26 @@ export function inspectProtocolSubfieldHits(safeJs, blKey = BASELINE_WIZ_KEYS.bu
       );
     extHits.requestSource =
       /b\.requestSource\)[\s\S]{0,120}?_\.[a-zA-Z0-9_$]+\(a,(\d+),g\)/.test(slice);
+    const xvClassRegex =
+      /class extends _\.[a-zA-Z0-9_$]+\{constructor\(a\)\{super\(a\)\}getRequestSource\(\)\{return _\.[a-zA-Z0-9_$]+\(this,(\d+)\)\}setLocale\([a-z]\)\{return _\.[a-zA-Z0-9_$]+\(this,(\d+),[\s\S]{0,140}?getClientCapabilities\([a-z]\)\{return _\.[a-zA-Z0-9_$]+\(this,(\d+),/;
+    const xvMatch = safeJs.match(xvClassRegex);
     extHits.locale =
       /b\.locale\)[\s\S]{0,60}?_\.[a-zA-Z0-9_$]+\(a,(\d+)\)/.test(slice) ||
-      /class extends _\.[a-zA-Z0-9_$]+\{constructor\(a\)\{super\(a\)\}getRequestSource\(\)\{return _\.[a-zA-Z0-9_$]+\(this,(\d+)\)\}setLocale\([a-z]\)\{return _\.[a-zA-Z0-9_$]+\(this,(\d+),/.test(
-        safeJs,
-      );
-    if (!extHits.requestSource) {
-      extHits.requestSource =
-        /class extends _\.[a-zA-Z0-9_$]+\{constructor\(a\)\{super\(a\)\}getRequestSource\(\)\{return _\.[a-zA-Z0-9_$]+\(this,(\d+)\)\}setLocale\([a-z]\)\{return _\.[a-zA-Z0-9_$]+\(this,(\d+),/.test(
-          safeJs,
-        );
+      Boolean(xvMatch);
+    if (!extHits.requestSource && xvMatch) {
+      extHits.requestSource = true;
     }
+    extHits.clientCapabilities = Boolean(xvMatch);
   }
 
   const sgMatch = safeJs.match(
     /a\.thinkingLevel&&_\.[a-zA-Z0-9_$]+\([a-zA-Z0-9_$]+,(\d+),[a-zA-Z0-9_$]+\(a\.thinkingLevel\)\);a\.requestedModeCategory&&_\.[a-zA-Z0-9_$]+\([a-zA-Z0-9_$]+,(\d+),/,
   );
+  const sgProjectMatch = safeJs.match(
+    /\.projectId\);_\.[a-zA-Z0-9_$]+\([a-zA-Z0-9_$]+,(\d+),[a-zA-Z0-9_$]+\.projectId\)/,
+  );
   const sgHits = {
+    projectId: Boolean(sgProjectMatch),
     thinkingLevel: Boolean(sgMatch),
     requestedModeCategory: Boolean(sgMatch),
     // featureModes is not dynamically extracted in extractProtocolFromBundle (baseline only)

@@ -1052,3 +1052,529 @@ export async function fetch2xImageDownloadUrl(
     ? res.data[0]
     : null;
 }
+
+// --- Notebooks ---
+
+export interface GeminiNotebook {
+  id: string;
+  title: string;
+  updatedAt?: string;
+  flags?: number;
+}
+
+export function parseListNotebooksResponse(data: unknown): GeminiNotebook[] {
+  const arr = Array.isArray(data) ? data : [];
+  const items = Array.isArray(arr[0]) ? arr[0] : [];
+  const out: GeminiNotebook[] = [];
+  for (const item of items) {
+    if (!Array.isArray(item) || typeof item[0] !== "string" || !item[0]) {
+      continue;
+    }
+    const id = item[0];
+    const title =
+      typeof item[1] === "string" && item[1].trim()
+        ? item[1].trim()
+        : "Untitled notebook";
+    const updatedAt = parseTimestampTuple(item[2]);
+    const flags = typeof item[3] === "number" ? item[3] : undefined;
+    out.push({
+      id,
+      title,
+      ...(updatedAt ? { updatedAt } : {}),
+      ...(flags !== undefined ? { flags } : {}),
+    });
+  }
+  return out;
+}
+
+export async function listNotebooks(
+  http: BrowserHttpClient,
+  wiz: WizBootstrapData,
+  schema: SchemaRegistry,
+): Promise<GeminiNotebook[]> {
+  const rpcid = schema.getRpcId("ListNotebooks");
+  const res = await callBatchExecute<unknown[]>(http, wiz, rpcid, []);
+  if (res.errorCode !== undefined) {
+    throw new GeminiRpcError(
+      res.errorCode,
+      formatGeminiRpcErrorMessage(res.errorCode, "ListNotebooks"),
+    );
+  }
+  return parseListNotebooksResponse(res.data);
+}
+
+// --- Gems / Bots ---
+
+export interface GeminiGem {
+  id: string;
+  title: string;
+  description?: string;
+  instruction?: string;
+  isPinned?: boolean;
+  source: "user" | "premade";
+}
+
+export function parseListBotsResponse(
+  data: unknown,
+  source: "user" | "premade",
+): GeminiGem[] {
+  const arr = Array.isArray(data) ? data : [];
+  const items = Array.isArray(arr[2]) ? arr[2] : [];
+  const out: GeminiGem[] = [];
+  for (const item of items) {
+    if (!Array.isArray(item) || typeof item[0] !== "string" || !item[0]) {
+      continue;
+    }
+    const id = item[0];
+    const meta = Array.isArray(item[1]) ? item[1] : [];
+    const inst = Array.isArray(item[2]) ? item[2] : [];
+    const title =
+      typeof meta[0] === "string" && meta[0].trim() ? meta[0].trim() : id;
+    const description =
+      typeof meta[1] === "string" && meta[1].trim()
+        ? meta[1].trim()
+        : undefined;
+    const instruction =
+      typeof inst[0] === "string" && inst[0].trim()
+        ? inst[0].trim()
+        : undefined;
+    const isPinned = item[3] === true || item[3] === 1;
+    out.push({
+      id,
+      title,
+      ...(description ? { description } : {}),
+      ...(instruction ? { instruction } : {}),
+      ...(isPinned ? { isPinned } : {}),
+      source,
+    });
+  }
+  return out;
+}
+
+export async function listBots(
+  http: BrowserHttpClient,
+  wiz: WizBootstrapData,
+  schema: SchemaRegistry,
+  options: { filter?: "user" | "premade" | "all" } = {},
+): Promise<GeminiGem[]> {
+  const rpcid = schema.getRpcId("ListBots");
+  const locale = wiz.locale || "en";
+  const filter = options.filter ?? "all";
+  const targets: { typeNum: number; source: "user" | "premade" }[] =
+    filter === "user"
+      ? [{ typeNum: 2, source: "user" }]
+      : filter === "premade"
+        ? [{ typeNum: 1, source: "premade" }]
+        : [
+            { typeNum: 2, source: "user" },
+            { typeNum: 1, source: "premade" },
+          ];
+
+  const byId = new Map<string, GeminiGem>();
+  for (const t of targets) {
+    const res = await callBatchExecute<unknown[]>(http, wiz, rpcid, [
+      t.typeNum,
+      [locale],
+      0,
+    ]);
+    if (res.errorCode !== undefined) {
+      throw new GeminiRpcError(
+        res.errorCode,
+        formatGeminiRpcErrorMessage(res.errorCode, "ListBots"),
+      );
+    }
+    for (const gem of parseListBotsResponse(res.data, t.source)) {
+      if (!byId.has(gem.id)) {
+        byId.set(gem.id, gem);
+      }
+    }
+  }
+  return [...byId.values()];
+}
+
+// --- Scheduled Tasks ---
+
+export type GeminiTaskStatus =
+  | "unknown"
+  | "active"
+  | "paused"
+  | "completed"
+  | "cancelled"
+  | "waiting"
+  | "error";
+
+export interface GeminiTaskSchedule {
+  times?: { hours: number; minutes: number; seconds: number }[];
+  daysOfWeek?: number[];
+  daysOfMonth?: number[];
+  repeatCount?: number;
+  frequency?: { every: number; unit: number };
+  timezone?: string;
+}
+
+export interface GeminiTask {
+  taskId: string;
+  title?: string;
+  query?: string;
+  description?: string;
+  conversationId?: string;
+  statusCode: number;
+  status: GeminiTaskStatus;
+  schedule?: GeminiTaskSchedule;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+function mapTaskStatusCode(code: number): GeminiTaskStatus {
+  switch (code) {
+    case 1:
+      return "active";
+    case 3:
+      return "paused";
+    case 4:
+      return "completed";
+    case 5:
+      return "cancelled";
+    case 6:
+      return "waiting";
+    case 7:
+      return "error";
+    default:
+      return "unknown";
+  }
+}
+
+export function parseTaskRecord(raw: unknown): GeminiTask | null {
+  if (!Array.isArray(raw) || typeof raw[0] !== "string" || !raw[0]) {
+    return null;
+  }
+  const taskId = raw[0];
+  const spec = Array.isArray(raw[1]) ? raw[1] : null;
+
+  let query: string | undefined;
+  let title: string | undefined;
+  let description: string | undefined;
+  if (spec) {
+    const hnd = Array.isArray(spec[0]) ? spec[0] : null;
+    const jnd = Array.isArray(spec[4]) ? spec[4] : null;
+    if (hnd) {
+      if (typeof hnd[0] === "string" && hnd[0]) query = hnd[0];
+      if (typeof hnd[2] === "string" && hnd[2]) title = hnd[2];
+    } else if (jnd) {
+      if (typeof jnd[0] === "string" && jnd[0]) title = jnd[0];
+      if (typeof jnd[1] === "string" && jnd[1]) description = jnd[1];
+    }
+  }
+
+  let schedule: GeminiTaskSchedule | undefined;
+  const rawSchedList = spec && Array.isArray(spec[2]) ? spec[2] : null;
+  const rawSched =
+    rawSchedList && Array.isArray(rawSchedList[0]) ? rawSchedList[0] : null;
+  if (rawSched) {
+    const times = Array.isArray(rawSched[0])
+      ? rawSched[0]
+          .filter((t): t is unknown[] => Array.isArray(t))
+          .map((t) => ({
+            hours: typeof t[0] === "number" ? t[0] : 0,
+            minutes: typeof t[1] === "number" ? t[1] : 0,
+            seconds: typeof t[2] === "number" ? t[2] : 0,
+          }))
+      : undefined;
+    const daysOfWeek = Array.isArray(rawSched[1])
+      ? rawSched[1].filter((d): d is number => typeof d === "number")
+      : undefined;
+    const daysOfMonth = Array.isArray(rawSched[2])
+      ? rawSched[2].filter((d): d is number => typeof d === "number")
+      : undefined;
+    const repeatCount =
+      typeof rawSched[3] === "number" && rawSched[3] > 0
+        ? rawSched[3]
+        : undefined;
+    const freqArr = Array.isArray(rawSched[4]) ? rawSched[4] : null;
+    const frequency = freqArr
+      ? {
+          every: typeof freqArr[0] === "number" ? freqArr[0] : 0,
+          unit: typeof freqArr[1] === "number" ? freqArr[1] : 0,
+        }
+      : undefined;
+    const tzArr = Array.isArray(rawSched[7]) ? rawSched[7] : null;
+    const timezone =
+      tzArr && typeof tzArr[0] === "string" && tzArr[0]
+        ? tzArr[0]
+        : undefined;
+    schedule = {
+      ...(times && times.length > 0 ? { times } : {}),
+      ...(daysOfWeek && daysOfWeek.length > 0 ? { daysOfWeek } : {}),
+      ...(daysOfMonth && daysOfMonth.length > 0 ? { daysOfMonth } : {}),
+      ...(repeatCount !== undefined ? { repeatCount } : {}),
+      ...(frequency ? { frequency } : {}),
+      ...(timezone ? { timezone } : {}),
+    };
+  }
+
+  const convMeta = spec && Array.isArray(spec[3]) ? spec[3] : null;
+  const conversationId =
+    convMeta && typeof convMeta[0] === "string" && convMeta[0]
+      ? convMeta[0]
+      : undefined;
+
+  const state = Array.isArray(raw[2]) ? raw[2] : null;
+  let statusCode = 0;
+  if (state) {
+    if (state[0] != null) statusCode = 1;
+    else if (state[1] != null) statusCode = 3;
+    else if (state[4] != null) statusCode = 4;
+    else if (state[2] != null) statusCode = 5;
+    else if (state[3] != null) statusCode = 6;
+    else if (state[8] != null || state[9] != null) statusCode = 7;
+  }
+  const updatedAt = state ? parseTimestampTuple(state[5]) : undefined;
+  const createdAt = state ? parseTimestampTuple(state[6]) : undefined;
+
+  return {
+    taskId,
+    ...(title ? { title } : {}),
+    ...(query ? { query } : {}),
+    ...(description ? { description } : {}),
+    ...(conversationId ? { conversationId } : {}),
+    statusCode,
+    status: mapTaskStatusCode(statusCode),
+    ...(schedule && Object.keys(schedule).length > 0 ? { schedule } : {}),
+    ...(createdAt ? { createdAt } : {}),
+    ...(updatedAt ? { updatedAt } : {}),
+  };
+}
+
+export function parseListTasksResponse(data: unknown): GeminiTask[] {
+  const arr = Array.isArray(data) ? data : [];
+  const items = Array.isArray(arr[0]) ? arr[0] : [];
+  const out: GeminiTask[] = [];
+  for (const item of items) {
+    const parsed = parseTaskRecord(item);
+    if (parsed) out.push(parsed);
+  }
+  return out;
+}
+
+export interface CreateTaskParams {
+  prompt: string;
+  title?: string;
+  conversationId?: string;
+  hours?: number;
+  minutes?: number;
+  seconds?: number;
+  daysOfWeek?: number[];
+  every?: number;
+  frequencyUnit?: number;
+  timezone?: string;
+  origin?: number;
+}
+
+function defaultIsoDayOfWeek(): number {
+  const jsDay = new Date().getDay();
+  return jsDay === 0 ? 7 : jsDay;
+}
+
+export function buildCreateTaskPayload(params: CreateTaskParams): unknown[] {
+  const hours = params.hours ?? 9;
+  const minutes = params.minutes ?? 0;
+  const seconds = params.seconds ?? 0;
+  const every = params.every ?? 1;
+  // Default frequencyUnit = 5 (weekly) matching Gemini Web `dci` builder when creating a task
+  const frequencyUnit = params.frequencyUnit ?? 5;
+  const daysOfWeek =
+    params.daysOfWeek && params.daysOfWeek.length > 0
+      ? params.daysOfWeek
+      : [defaultIsoDayOfWeek()];
+  const timezone =
+    params.timezone ??
+    (Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+  const origin = params.origin ?? 1;
+
+  // _.HNd: [query, S_, title, origin]
+  const hnd: unknown[] = [params.prompt, null, params.title ?? null, origin];
+  // _.zNd: [times[], daysOfWeek[], null, null, [every, unit], null, null, [timezone]]
+  const znd: unknown[] = [
+    [[hours, minutes, seconds]],
+    daysOfWeek,
+    null,
+    null,
+    [every, frequencyUnit],
+    null,
+    null,
+    [timezone],
+  ];
+  // _.ANd: [conversationId]
+  const and = params.conversationId ? [params.conversationId] : null;
+  // _.lBb: [hnd, null, [znd], and]
+  const lbb: unknown[] = [hnd, null, [znd], and];
+  // _.eCb: [lbb]
+  return [lbb];
+}
+
+export async function listTasks(
+  http: BrowserHttpClient,
+  wiz: WizBootstrapData,
+  schema: SchemaRegistry,
+): Promise<GeminiTask[]> {
+  const rpcid = schema.getRpcId("GetAllTasks");
+  const res = await callBatchExecute<unknown[]>(http, wiz, rpcid, []);
+  if (res.errorCode !== undefined) {
+    throw new GeminiRpcError(
+      res.errorCode,
+      formatGeminiRpcErrorMessage(res.errorCode, "GetAllTasks"),
+    );
+  }
+  return parseListTasksResponse(res.data);
+}
+
+export async function getTask(
+  http: BrowserHttpClient,
+  wiz: WizBootstrapData,
+  schema: SchemaRegistry,
+  taskId: string,
+): Promise<GeminiTask | null> {
+  const rpcid = schema.getRpcId("GetTask");
+  const res = await callBatchExecute<unknown[]>(http, wiz, rpcid, [taskId]);
+  if (res.errorCode !== undefined) {
+    throw new GeminiRpcError(
+      res.errorCode,
+      formatGeminiRpcErrorMessage(res.errorCode, "GetTask"),
+    );
+  }
+  const arr = Array.isArray(res.data) ? res.data : [];
+  return parseTaskRecord(arr[0]);
+}
+
+export async function createTask(
+  http: BrowserHttpClient,
+  wiz: WizBootstrapData,
+  schema: SchemaRegistry,
+  params: CreateTaskParams,
+): Promise<GeminiTask | null> {
+  const rpcid = schema.getRpcId("CreateTask");
+  const payload = buildCreateTaskPayload(params);
+  const res = await callBatchExecute<unknown[]>(http, wiz, rpcid, payload);
+  if (res.errorCode !== undefined) {
+    throw new GeminiRpcError(
+      res.errorCode,
+      formatGeminiRpcErrorMessage(res.errorCode, "CreateTask"),
+    );
+  }
+  const arr = Array.isArray(res.data) ? res.data : [];
+  return parseTaskRecord(arr[1] ?? arr[0]);
+}
+
+export async function pauseTask(
+  http: BrowserHttpClient,
+  wiz: WizBootstrapData,
+  schema: SchemaRegistry,
+  taskId: string,
+): Promise<GeminiTask | null> {
+  const rpcid = schema.getRpcId("PauseTask");
+  const res = await callBatchExecute<unknown[]>(http, wiz, rpcid, [taskId]);
+  if (res.errorCode !== undefined) {
+    throw new GeminiRpcError(
+      res.errorCode,
+      formatGeminiRpcErrorMessage(res.errorCode, "PauseTask"),
+    );
+  }
+  return getTask(http, wiz, schema, taskId).catch(() => null);
+}
+
+export async function resumeTask(
+  http: BrowserHttpClient,
+  wiz: WizBootstrapData,
+  schema: SchemaRegistry,
+  taskId: string,
+): Promise<GeminiTask | null> {
+  const rpcid = schema.getRpcId("ResumeTask");
+  const res = await callBatchExecute<unknown[]>(http, wiz, rpcid, [taskId]);
+  if (res.errorCode !== undefined) {
+    throw new GeminiRpcError(
+      res.errorCode,
+      formatGeminiRpcErrorMessage(res.errorCode, "ResumeTask"),
+    );
+  }
+  const arr = Array.isArray(res.data) ? res.data : [];
+  return parseTaskRecord(arr[0]);
+}
+
+export async function deleteTask(
+  http: BrowserHttpClient,
+  wiz: WizBootstrapData,
+  schema: SchemaRegistry,
+  taskId: string,
+): Promise<void> {
+  const rpcid = schema.getRpcId("DeleteTask");
+  const res = await callBatchExecute<unknown[]>(http, wiz, rpcid, [
+    null,
+    [taskId],
+  ]);
+  if (res.errorCode !== undefined) {
+    throw new GeminiRpcError(
+      res.errorCode,
+      formatGeminiRpcErrorMessage(res.errorCode, "DeleteTask"),
+    );
+  }
+}
+
+// --- Memories ---
+
+export interface GeminiMemory {
+  id: string;
+  text: string;
+  createdAt?: string;
+}
+
+export function parseListMemoriesResponse(data: unknown): GeminiMemory[] {
+  const arr = Array.isArray(data) ? data : [];
+  const items = Array.isArray(arr[0]) ? arr[0] : [];
+  const out: GeminiMemory[] = [];
+  for (const item of items) {
+    if (!Array.isArray(item) || typeof item[0] !== "string" || !item[0]) {
+      continue;
+    }
+    const id = item[0];
+    const text = typeof item[1] === "string" ? item[1] : "";
+    const createdAt = parseTimestampTuple(item[2]);
+    out.push({
+      id,
+      text,
+      ...(createdAt ? { createdAt } : {}),
+    });
+  }
+  return out;
+}
+
+export async function listMemories(
+  http: BrowserHttpClient,
+  wiz: WizBootstrapData,
+  schema: SchemaRegistry,
+): Promise<GeminiMemory[]> {
+  const rpcid = schema.getRpcId("ListMemories");
+  const res = await callBatchExecute<unknown[]>(http, wiz, rpcid, []);
+  if (res.errorCode !== undefined) {
+    throw new GeminiRpcError(
+      res.errorCode,
+      formatGeminiRpcErrorMessage(res.errorCode, "ListMemories"),
+    );
+  }
+  return parseListMemoriesResponse(res.data);
+}
+
+export async function deleteMemory(
+  http: BrowserHttpClient,
+  wiz: WizBootstrapData,
+  schema: SchemaRegistry,
+  memoryId: string,
+): Promise<void> {
+  const rpcid = schema.getRpcId("DeleteMemory");
+  const res = await callBatchExecute<unknown[]>(http, wiz, rpcid, [memoryId]);
+  if (res.errorCode !== undefined) {
+    throw new GeminiRpcError(
+      res.errorCode,
+      formatGeminiRpcErrorMessage(res.errorCode, "DeleteMemory"),
+    );
+  }
+}

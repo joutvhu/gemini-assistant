@@ -289,6 +289,12 @@ test("har-analyzer decodes ext525001261, diffs innerReq, and flags UNKNOWN_CAND_
   );
   assert.equal(anomalies.filter((a) => a.code === "UNKNOWN_CAND_SHAPE").length, 3);
 
+  const emptyCand12Anomalies = detectCandStructuralAnomalies(
+    ["rc_empty12", ["ok"], ...new Array(10).fill(null), [null, null, null, null, null, null, null, []]],
+    null,
+  );
+  assert.equal(emptyCand12Anomalies.length, 0);
+
   const report = analyzeCaptureData({
     sourceType: "capture-dir",
     sourcePath: "tmp/dev-probe/captures/test",

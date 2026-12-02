@@ -441,6 +441,17 @@ export function analyzeStreamGenerateInnerReq(
   };
 }
 
+function hasNonEmptyNestedValue(node, depth = 0) {
+  if (node === null || node === undefined || depth > 8) return false;
+  if (Array.isArray(node)) {
+    return node.some((item) => hasNonEmptyNestedValue(item, depth + 1));
+  }
+  if (typeof node === "object") {
+    return Object.values(node).some((val) => hasNonEmptyNestedValue(val, depth + 1));
+  }
+  return true;
+}
+
 export function detectCandStructuralAnomalies(cand, root = null) {
   const anomalies = [];
   if (!Array.isArray(cand)) return anomalies;
@@ -472,7 +483,7 @@ export function detectCandStructuralAnomalies(cand, root = null) {
       imgs.length === 0 &&
       media.length === 0 &&
       !hasLegacyImgArray &&
-      (Array.isArray(f12) ? f12.some((x) => x !== null && x !== undefined) : true)
+      hasNonEmptyNestedValue(f12)
     ) {
       anomalies.push({
         code: "UNKNOWN_CAND_SHAPE",

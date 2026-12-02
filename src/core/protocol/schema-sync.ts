@@ -15,6 +15,7 @@ export interface Ext525001261FieldMap {
   modeId: number;
   locale: number;
   isTemporaryChat: number;
+  clientCapabilities: number;
   modeCategory: number;
   thinkingLevel: number;
   hub: number;
@@ -25,6 +26,7 @@ export interface Ext525001261FieldMap {
 }
 
 export interface StreamGenerateReqFieldMap {
+  projectId: number;
   featureModes: number;
   requestedModeCategory: number;
   thinkingLevel: number;
@@ -114,14 +116,35 @@ export const BASELINE_RPCIDS: Record<string, string> = {
   AbortGeneration: "NkpXw",
   StreamGenerate: "RxAFq",
   ListBots: "CNgdBe",
+  GetBot: "HcT8bb",
   CheckQuota: "aPya6c",
   CheckGxuBudget: "MyzX6c",
   CheckModeFeatureQuota: "VxUbXb",
   ProcessFile: "LbusCb",
   DownloadGeneratedImage: "c8o8Fe",
   ListNotebooks: "NXpLKc",
+  CreateGbhNotebook: "jNXHJc",
+  RefreshGbhNotebook: "k6NWcb",
+  CreateNotebookSource: "ko3zcd",
+  DeleteNotebookSource: "AptDmf",
+  RefreshNotebookSource: "jTSm7c",
   GetMentionableTools: "cYRIkd",
   CreateSharedConversation: "fuVx7",
+  ConfirmTask: "ttdQDb",
+  CreateTask: "Jba3ib",
+  DeleteTask: "Q4Gw3c",
+  GetAllTasks: "XPSWpd",
+  GetTask: "kwDCne",
+  GetTasksInConversation: "qWymEb",
+  MarkTasksAsRead: "k81mDb",
+  PauseTask: "DH63Df",
+  ResumeTask: "uFEB7",
+  UpdateTask: "HRoTod",
+  ListMemories: "ZKcapf",
+  DeleteMemory: "Ok9j9b",
+  ListArtifactVersions: "VNbbrc",
+  GetArtifactVersion: "vCj0tc",
+  ListImports: "jbw8Gc",
 };
 
 export const BASELINE_ENUMS: GeminiEnums = {
@@ -129,11 +152,26 @@ export const BASELINE_ENUMS: GeminiEnums = {
     FEATURE_MODE_UNSPECIFIED: 0,
     FEATURE_MODE_DEEP_RESEARCH: 1,
     FEATURE_MODE_IMMERSIVE_COMPOSER: 2,
+    FEATURE_MODE_CREATE_EMPTY_DOCUMENT: 3,
+    FEATURE_MODE_CREATE_EMPTY_CODE: 4,
+    FEATURE_MODE_CREATE_TIMELINE: 5,
+    FEATURE_MODE_CREATE_MIND_MAP: 6,
+    FEATURE_MODE_CREATE_DATA_DASHBOARD: 7,
+    FEATURE_MODE_CREATE_PRESENTATION: 8,
+    FEATURE_MODE_CREATE_FLASH_CARDS: 9,
+    FEATURE_MODE_CREATE_QUIZ: 10,
     FEATURE_MODE_VIDEO_GENERATION: 11,
     FEATURE_MODE_GOOGLE_SEARCH: 13,
     FEATURE_MODE_IMAGE_GENERATION: 14,
+    FEATURE_MODE_CREATE_STORYBOOK: 15,
+    FEATURE_MODE_CREATE_INFOGRAPHIC: 18,
+    FEATURE_MODE_CREATE_WEB_PAGE: 19,
     FEATURE_MODE_MUSIC_GENERATION: 21,
     FEATURE_MODE_LEARNING: 24,
+    FEATURE_MODE_JANUS_TASKS: 37,
+    FEATURE_MODE_SLIDES_GEN: 53,
+    FEATURE_MODE_IMMERSIVE_CODE_GEN: 55,
+    FEATURE_MODE_IMMERSIVE_DOCUMENT_GEN: 56,
   },
   thinkingLevels: {
     THINKING_LEVEL_UNSPECIFIED: 0,
@@ -161,6 +199,7 @@ export const BASELINE_PROTOCOL: ProtocolSchemaMap = {
     modeId: 5,
     locale: 7,
     isTemporaryChat: 8,
+    clientCapabilities: 9,
     modeCategory: 15,
     thinkingLevel: 16,
     hub: 17,
@@ -170,6 +209,7 @@ export const BASELINE_PROTOCOL: ProtocolSchemaMap = {
     timezone: 28,
   },
   streamGenerateReq: {
+    projectId: 20,
     featureModes: 56,
     requestedModeCategory: 80,
     thinkingLevel: 81,
@@ -392,13 +432,13 @@ export function extractProtocolFromBundle(jsText: string): Partial<ProtocolSchem
     const slice = jsText.slice(Math.max(0, kicIdx - 1200), Math.min(jsText.length, kicIdx + 800));
     const ext: Partial<Ext525001261FieldMap> = {};
 
-    const modeIdFn = slice.match(/b\.modeId\)&&([a-zA-Z0-9_$.]+)\(a,b\.modeId\)/)?.[1];
+    const modeIdFn = slice.match(/b\.modeId\)\s*&&\s*([a-zA-Z0-9_$.]+)\(a,b\.modeId\)/)?.[1];
     if (modeIdFn) {
       const f = resolveSetterFieldNumber(jsText, modeIdFn);
       if (f) ext.modeId = f;
     }
 
-    const tmpFn = slice.match(/b\.isTemporaryChat\)!==void 0&&([a-zA-Z0-9_$.]+)\(a,b\.isTemporaryChat\)/)?.[1];
+    const tmpFn = slice.match(/b\.isTemporaryChat\)!==void 0\s*&&\s*([a-zA-Z0-9_$.]+)\(a,b\.isTemporaryChat\)/)?.[1];
     if (tmpFn) {
       const f = resolveSetterFieldNumber(jsText, tmpFn);
       if (f) ext.isTemporaryChat = f;
@@ -413,10 +453,10 @@ export function extractProtocolFromBundle(jsText: string): Partial<ProtocolSchem
     const tlMatch = slice.match(/b==null\?void 0:b\.thinkingLevel\),q!==void 0&&_\.[a-zA-Z0-9_$]+\(a,(\d+),q\)/);
     if (tlMatch) ext.thinkingLevel = Number(tlMatch[1]);
 
-    const mvMatch = slice.match(/b\.modeVariantId\)&&_\.[a-zA-Z0-9_$]+\(a,(\d+),b\.modeVariantId\)/);
+    const mvMatch = slice.match(/b\.modeVariantId\)\s*&&\s*_\.[a-zA-Z0-9_$]+\(a,(\d+),b\.modeVariantId\)/);
     if (mvMatch) ext.modeVariantId = Number(mvMatch[1]);
 
-    const rvMatch = slice.match(/b\.routingVariantId\)&&_\.[a-zA-Z0-9_$]+\(a,(\d+),b\.routingVariantId\)/);
+    const rvMatch = slice.match(/b\.routingVariantId\)\s*&&\s*_\.[a-zA-Z0-9_$]+\(a,(\d+),b\.routingVariantId\)/);
     if (rvMatch) ext.routingVariantId = Number(rvMatch[1]);
 
     const hubMatch = slice.match(/b==null\?void 0:b\.hub\)[\s\S]{0,80}?_\.[a-zA-Z0-9_$]+\(a,(\d+),q\)/);
@@ -433,17 +473,19 @@ export function extractProtocolFromBundle(jsText: string): Partial<ProtocolSchem
     const rsMatch = slice.match(/b\.requestSource\)[\s\S]{0,120}?_\.[a-zA-Z0-9_$]+\(a,(\d+),g\)/);
     if (rsMatch) ext.requestSource = Number(rsMatch[1]);
 
+    const xvClassMatch = jsText.match(
+      /class extends _\.[a-zA-Z0-9_$]+\{constructor\(a\)\{super\(a\)\}getRequestSource\(\)\{return _\.[a-zA-Z0-9_$]+\(this,(\d+)\)\}setLocale\([a-z]\)\{return _\.[a-zA-Z0-9_$]+\(this,(\d+),[\s\S]{0,140}?getClientCapabilities\([a-z]\)\{return _\.[a-zA-Z0-9_$]+\(this,(\d+),/,
+    );
+    if (xvClassMatch) {
+      if (!ext.requestSource) ext.requestSource = Number(xvClassMatch[1]);
+      ext.clientCapabilities = Number(xvClassMatch[3]);
+    }
+
     const localeMatch = slice.match(/b\.locale\)[\s\S]{0,60}?_\.[a-zA-Z0-9_$]+\(a,(\d+)\)/);
     if (localeMatch) {
       ext.locale = Number(localeMatch[1]);
-    } else {
-      const xvClassMatch = jsText.match(
-        /class extends _\.[a-zA-Z0-9_$]+\{constructor\(a\)\{super\(a\)\}getRequestSource\(\)\{return _\.[a-zA-Z0-9_$]+\(this,(\d+)\)\}setLocale\([a-z]\)\{return _\.[a-zA-Z0-9_$]+\(this,(\d+),/,
-      );
-      if (xvClassMatch) {
-        ext.requestSource = Number(xvClassMatch[1]);
-        ext.locale = Number(xvClassMatch[2]);
-      }
+    } else if (xvClassMatch) {
+      ext.locale = Number(xvClassMatch[2]);
     }
 
     if (Object.keys(ext).length > 0) {
@@ -455,11 +497,19 @@ export function extractProtocolFromBundle(jsText: string): Partial<ProtocolSchem
   const sgMatch = jsText.match(
     /a\.thinkingLevel&&_\.[a-zA-Z0-9_$]+\([a-zA-Z0-9_$]+,(\d+),[a-zA-Z0-9_$]+\(a\.thinkingLevel\)\);a\.requestedModeCategory&&_\.[a-zA-Z0-9_$]+\([a-zA-Z0-9_$]+,(\d+),/,
   );
-  if (sgMatch) {
+  const sgProjectMatch = jsText.match(
+    /\.projectId\);_\.[a-zA-Z0-9_$]+\([a-zA-Z0-9_$]+,(\d+),[a-zA-Z0-9_$]+\.projectId\)/,
+  );
+  if (sgMatch || sgProjectMatch) {
     out.streamGenerateReq = {
       ...BASELINE_PROTOCOL.streamGenerateReq,
-      thinkingLevel: Number(sgMatch[1]),
-      requestedModeCategory: Number(sgMatch[2]),
+      ...(sgProjectMatch ? { projectId: Number(sgProjectMatch[1]) } : {}),
+      ...(sgMatch
+        ? {
+            thinkingLevel: Number(sgMatch[1]),
+            requestedModeCategory: Number(sgMatch[2]),
+          }
+        : {}),
     };
   }
 
@@ -592,6 +642,24 @@ const FEATURE_TOOL_ALIASES: Record<string, string> = {
   music: "FEATURE_MODE_MUSIC_GENERATION",
   guided_learning: "FEATURE_MODE_LEARNING",
   learning: "FEATURE_MODE_LEARNING",
+  document: "FEATURE_MODE_CREATE_EMPTY_DOCUMENT",
+  code: "FEATURE_MODE_CREATE_EMPTY_CODE",
+  timeline: "FEATURE_MODE_CREATE_TIMELINE",
+  mind_map: "FEATURE_MODE_CREATE_MIND_MAP",
+  mindmap: "FEATURE_MODE_CREATE_MIND_MAP",
+  dashboard: "FEATURE_MODE_CREATE_DATA_DASHBOARD",
+  data_dashboard: "FEATURE_MODE_CREATE_DATA_DASHBOARD",
+  presentation: "FEATURE_MODE_CREATE_PRESENTATION",
+  slides: "FEATURE_MODE_CREATE_PRESENTATION",
+  flash_cards: "FEATURE_MODE_CREATE_FLASH_CARDS",
+  flashcards: "FEATURE_MODE_CREATE_FLASH_CARDS",
+  quiz: "FEATURE_MODE_CREATE_QUIZ",
+  storybook: "FEATURE_MODE_CREATE_STORYBOOK",
+  infographic: "FEATURE_MODE_CREATE_INFOGRAPHIC",
+  web_page: "FEATURE_MODE_CREATE_WEB_PAGE",
+  webpage: "FEATURE_MODE_CREATE_WEB_PAGE",
+  task: "FEATURE_MODE_JANUS_TASKS",
+  tasks: "FEATURE_MODE_JANUS_TASKS",
 };
 
 const THINKING_LEVEL_ALIASES: Record<string, string> = {

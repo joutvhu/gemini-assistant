@@ -37,20 +37,35 @@ import {
 import {
   AccountToolGroup,
   ConversationTurn,
+  createTask,
+  CreateTaskParams,
+  deleteMemory,
   deleteRemoteConversation,
+  deleteTask,
   fetch2xImageDownloadUrl,
   fetchAvailableModes,
   fetchGxuBudget,
   fetchModeFeatureQuota,
   fetchUserStatusCapabilities,
+  GeminiGem,
+  GeminiMemory,
   GeminiMode,
+  GeminiNotebook,
   GeminiRpcError,
+  GeminiTask,
+  getTask,
   GxuBudgetEntry,
+  listBots,
   listConversationTurns,
+  listMemories,
+  listNotebooks,
   listRemoteConversations,
+  listTasks,
+  pauseTask,
   ProtocolDriftError,
   RemoteConversation,
   renameRemoteConversation,
+  resumeTask,
   searchRemoteConversations,
 } from "./protocol/batchexecute.js";
 import {
@@ -138,8 +153,10 @@ export interface AskOptions {
   session?: string; // conversationId or local alias; omit for a new session
   mode?: string; // modeId or alias (auto, fast, thinking, pro)
   thinkingLevel?: string | number; // low/standard, medium, high/extended, deep_think, or numeric ID
-  tool?: string; // search, canvas, image, deep_research, guided_learning, video, music
+  tool?: string; // search, canvas, image, deep_research, guided_learning, video, music, slides, dashboard, etc.
   files?: string[]; // local file paths to upload & attach
+  notebooks?: string[]; // notebook IDs (notebooks/... or UUID) to attach as context
+  gem?: string; // Gem / Bot ID or title
   systemInstruction?: string;
   alias?: string;
   includeThoughts?: boolean;
@@ -906,6 +923,11 @@ export class GeminiAssistantClient {
       resolvedTool = { name: options.tool, featureModeId: fid };
     }
 
+    let resolvedProjectId: string | undefined;
+    if (options.gem) {
+      resolvedProjectId = await this.resolveGemId(options.gem);
+    }
+
     const effectivePrompt = options.systemInstruction
       ? `[System Instruction]\n${options.systemInstruction.trim()}\n\n[User Request]\n${options.prompt}`
       : options.prompt;
@@ -952,6 +974,11 @@ export class GeminiAssistantClient {
             featureModeIds: resolvedTool ? [resolvedTool.featureModeId] : undefined,
             attachments:
               uploadedAttachments.length > 0 ? uploadedAttachments : undefined,
+            notebookIds:
+              options.notebooks && options.notebooks.length > 0
+                ? options.notebooks
+                : undefined,
+            projectId: resolvedProjectId,
             conversationId: targetConversationId,
             responseId: parentResponseId,
             choiceId: parentChoiceId,
@@ -1289,5 +1316,90 @@ export class GeminiAssistantClient {
     outputPath?: string,
   ): Promise<WatermarkRemoveResult> {
     return removeWatermark(inputPath, outputPath ?? inputPath);
+  }
+
+  async listNotebooks(): Promise<GeminiNotebook[]> {
+    return this.withAutoRecovery((wiz) =>
+      listNotebooks(this.http, wiz, this.schemaRegistry),
+    );
+  }
+
+  async listGems(
+    filter: "user" | "premade" | "all" = "all",
+  ): Promise<GeminiGem[]> {
+    return this.withAutoRecovery((wiz) =>
+      listBots(this.http, wiz, this.schemaRegistry, { filter }),
+    );
+  }
+
+  private async resolveGemId(idOrTitle: string): Promise<string> {
+    const trimmed = idOrTitle.trim();
+    if (!trimmed) {
+      throw new Error("Gem identifier cannot be empty.");
+    }
+    const gems = await this.listGems("all").catch(() => [] as GeminiGem[]);
+    const q = trimmed.toLowerCase();
+    const byId = gems.find((g) => g.id.toLowerCase() === q);
+    if (byId) return byId.id;
+    const byTitle = gems.find((g) => g.title.toLowerCase() === q);
+    if (byTitle) return byTitle.id;
+    const partialTitle = gems.find((g) => g.title.toLowerCase().includes(q));
+    if (partialTitle) return partialTitle.id;
+    if (/^[0-9a-zA-Z_-]{8,}$/.test(trimmed)) {
+      return trimmed;
+    }
+    const available = gems.map((g) => `${g.title} (${g.id})`).join(", ");
+    throw new Error(
+      `Unknown gem "${idOrTitle}".${available ? ` Available gems: ${available}` : ""}`,
+    );
+  }
+
+  async listTasks(): Promise<GeminiTask[]> {
+    return this.withAutoRecovery((wiz) =>
+      listTasks(this.http, wiz, this.schemaRegistry),
+    );
+  }
+
+  async getTask(taskId: string): Promise<GeminiTask | null> {
+    return this.withAutoRecovery((wiz) =>
+      getTask(this.http, wiz, this.schemaRegistry, taskId),
+    );
+  }
+
+  async createTask(params: CreateTaskParams): Promise<GeminiTask | null> {
+    return this.withAutoRecovery(
+      (wiz) => createTask(this.http, wiz, this.schemaRegistry, params),
+      { idempotent: false },
+    );
+  }
+
+  async pauseTask(taskId: string): Promise<GeminiTask | null> {
+    return this.withAutoRecovery((wiz) =>
+      pauseTask(this.http, wiz, this.schemaRegistry, taskId),
+    );
+  }
+
+  async resumeTask(taskId: string): Promise<GeminiTask | null> {
+    return this.withAutoRecovery((wiz) =>
+      resumeTask(this.http, wiz, this.schemaRegistry, taskId),
+    );
+  }
+
+  async deleteTask(taskId: string): Promise<void> {
+    return this.withAutoRecovery((wiz) =>
+      deleteTask(this.http, wiz, this.schemaRegistry, taskId),
+    );
+  }
+
+  async listMemories(): Promise<GeminiMemory[]> {
+    return this.withAutoRecovery((wiz) =>
+      listMemories(this.http, wiz, this.schemaRegistry),
+    );
+  }
+
+  async deleteMemory(memoryId: string): Promise<void> {
+    return this.withAutoRecovery((wiz) =>
+      deleteMemory(this.http, wiz, this.schemaRegistry, memoryId),
+    );
   }
 }

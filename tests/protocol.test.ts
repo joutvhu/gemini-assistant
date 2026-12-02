@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
+  buildCreateTaskPayload,
   buildDownloadGeneratedImagePayload,
   buildGoogleAuthorizationHeader,
   buildStreamGenerateInnerReq,
@@ -28,9 +29,14 @@ import {
   getSchemaOverridesPath,
   getSessionsStorePath,
   LocalSessionStore,
+  normalizeNotebookId,
   parseBatchExecuteResponse,
   parseCookieImport,
+  parseListBotsResponse,
   parseListConversationTurnsResponse,
+  parseListMemoriesResponse,
+  parseListNotebooksResponse,
+  parseListTasksResponse,
   parseProcessSessionStream,
   parseStreamGenerateResponse,
   parseUserStatusResponse,
@@ -1355,5 +1361,115 @@ test("parseListConversationTurnsResponse ignores timestamp tuples in image metaT
   assert.equal(parsed.turns[0].images?.[0].width, undefined);
   assert.equal(parsed.turns[0].images?.[0].height, undefined);
   assert.equal(parsed.turns[0].images?.[0].byteSize, 2078673);
+});
+
+test("extractProtocolFromBundle handles newline before modeId setter, clientCapabilities, and new feature tool aliases", () => {
+  const js = `
+    _.R4b=function(a,b){return _.yg(a,5,b)};
+    _.xv=class extends _.k{constructor(a){super(a)}getRequestSource(){return _.bg(this,1)}setLocale(a){return _.yg(this,7,a)}getClientCapabilities(a){return _.dn(this,9,a)}};
+    _.fic=function(a,b,c){
+      (b==null?0:b.modeId)&&\n_.R4b(a,b.modeId);
+      (b==null?0:b.modeVariantId)&&_.yg(a,25,b.modeVariantId);
+    };
+  `;
+  const proto = extractProtocolFromBundle(js);
+  assert.equal(proto.ext525001261?.modeId, 5);
+  assert.equal(proto.ext525001261?.clientCapabilities, 9);
+
+  const reg = new SchemaRegistry(
+    path.join(os.tmpdir(), `nonexistent-schema-${Date.now()}.json`),
+    path.join(os.tmpdir(), `nonexistent-ov-${Date.now()}.json`),
+  );
+  assert.equal(reg.getFeatureModeId("slides"), 8);
+  assert.equal(reg.getFeatureModeId("dashboard"), 7);
+  assert.equal(reg.getFeatureModeId("web_page"), 19);
+  assert.equal(reg.getFeatureModeId("tasks"), 37);
+});
+
+test("buildStreamGenerateInnerReq attaches notebooks at field 12 and projectId/gem at index 19", () => {
+  assert.equal(normalizeNotebookId("abc-123"), "notebooks/abc-123");
+  assert.equal(normalizeNotebookId("notebooks/abc-123"), "notebooks/abc-123");
+
+  const inner = buildStreamGenerateInnerReq(
+    {
+      prompt: "Summarize my notebook",
+      notebookIds: ["dc594c3e-fad3-407f-94e2-48ed464d0564"],
+      projectId: "gem_abc123",
+      featureModeIds: [13],
+    },
+    "en",
+  ) as unknown[];
+
+  const promptBlock = inner[0] as unknown[];
+  const attachments = promptBlock[3] as unknown[][];
+  assert.equal(attachments.length, 1);
+  assert.deepEqual(attachments[0][11], [
+    ["notebooks/dc594c3e-fad3-407f-94e2-48ed464d0564"],
+  ]);
+  assert.equal(inner[19], "gem_abc123");
+  assert.deepEqual(inner[55], [[13]]);
+});
+
+test("parsers handle Notebooks, Gems, Scheduled Tasks, and Memories payloads", () => {
+  const notebooks = parseListNotebooksResponse([
+    [["notebooks/nb-1", "", [1796225195, 0], 0], ["notebooks/nb-2", "Study Notes", [1796226000, 0], 1]],
+  ]);
+  assert.equal(notebooks.length, 2);
+  assert.equal(notebooks[0].title, "Untitled notebook");
+  assert.equal(notebooks[1].title, "Study Notes");
+
+  const gems = parseListBotsResponse(
+    [
+      null,
+      null,
+      [["bot-1", ["Code Reviewer", "Reviews PRs"], ["Be strict."], true]],
+    ],
+    "user",
+  );
+  assert.equal(gems.length, 1);
+  assert.equal(gems[0].id, "bot-1");
+  assert.equal(gems[0].title, "Code Reviewer");
+  assert.equal(gems[0].instruction, "Be strict.");
+  assert.equal(gems[0].isPinned, true);
+
+  const taskPayload = buildCreateTaskPayload({
+    prompt: "Check AI news",
+    title: "Daily AI Brief",
+    hours: 8,
+    minutes: 30,
+    daysOfWeek: [1, 3, 5],
+    timezone: "Asia/Ho_Chi_Minh",
+  }) as unknown[][];
+  assert.equal((taskPayload[0][0] as unknown[])[0], "Check AI news");
+  assert.equal((taskPayload[0][0] as unknown[])[2], "Daily AI Brief");
+  assert.deepEqual(((taskPayload[0][2] as unknown[][])[0] as unknown[])[0], [[8, 30, 0]]);
+  assert.deepEqual(((taskPayload[0][2] as unknown[][])[0] as unknown[])[1], [1, 3, 5]);
+
+  const tasks = parseListTasksResponse([
+    [
+      [
+        "task_1",
+        [
+          ["Check AI news", null, "Daily AI Brief", 1],
+          null,
+          [[[[8, 30, 0]], [1, 3, 5], null, null, [1, 5], null, null, ["Asia/Ho_Chi_Minh"]]],
+          ["c_task1"],
+        ],
+        [1, null, null, null, null, [1796225000, 0], [1796224000, 0]],
+      ],
+    ],
+  ]);
+  assert.equal(tasks.length, 1);
+  assert.equal(tasks[0].taskId, "task_1");
+  assert.equal(tasks[0].status, "active");
+  assert.equal(tasks[0].title, "Daily AI Brief");
+  assert.equal(tasks[0].schedule?.timezone, "Asia/Ho_Chi_Minh");
+
+  const memories = parseListMemoriesResponse([
+    [["mem_1", "Prefers TypeScript", [1796225000, 0]]],
+  ]);
+  assert.equal(memories.length, 1);
+  assert.equal(memories[0].id, "mem_1");
+  assert.equal(memories[0].text, "Prefers TypeScript");
 });
 

@@ -29,6 +29,12 @@ import {
 import { UploadedAttachment } from "./upload.js";
 import { AuthRequiredError, WizBootstrapData } from "./wiz-bootstrap.js";
 
+export function normalizeNotebookId(id: string): string {
+  const trimmed = id.trim();
+  if (!trimmed) return trimmed;
+  return trimmed.startsWith("notebooks/") ? trimmed : `notebooks/${trimmed}`;
+}
+
 export interface StreamGenerateRequest {
   prompt: string;
   modeId: string;
@@ -37,6 +43,8 @@ export interface StreamGenerateRequest {
   thinkingLevel?: number;
   featureModeIds?: number[];
   attachments?: UploadedAttachment[];
+  notebookIds?: string[];
+  projectId?: string;
   conversationId?: string;
   responseId?: string;
   choiceId?: string;
@@ -55,6 +63,8 @@ export function buildStreamGenerateInnerReq(
     | "responseId"
     | "choiceId"
     | "attachments"
+    | "notebookIds"
+    | "projectId"
     | "featureModeIds"
     | "modeCategory"
     | "thinkingLevel"
@@ -63,13 +73,36 @@ export function buildStreamGenerateInnerReq(
   fieldMap?: Partial<StreamGenerateReqFieldMap>,
 ): unknown[] {
   const fields = { ...BASELINE_PROTOCOL.streamGenerateReq, ...fieldMap };
-  const attachmentItems =
-    req.attachments && req.attachments.length > 0
-      ? req.attachments.map((a) => [
-          [a.uploadRef, null, null, a.mimeType],
-          a.filename,
-        ])
-      : null;
+  const items: unknown[] = [];
+
+  if (req.attachments && req.attachments.length > 0) {
+    for (const a of req.attachments) {
+      items.push([[a.uploadRef, null, null, a.mimeType], a.filename]);
+    }
+  }
+  if (req.notebookIds && req.notebookIds.length > 0) {
+    for (const rawId of req.notebookIds) {
+      const nbId = normalizeNotebookId(rawId);
+      if (!nbId) continue;
+      // _.Iu oneof field 12 (0-based index 11): fze { 1: dXc { 1: notebookId } }
+      items.push([
+        null,
+        "",
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        [[nbId]],
+      ]);
+    }
+  }
+
+  const attachmentItems = items.length > 0 ? items : null;
 
   const innerReq: unknown[] = [
     [req.prompt, 0, null, attachmentItems, null, null, 0],
@@ -84,6 +117,9 @@ export function buildStreamGenerateInnerReq(
     innerReq[idx] = val;
   };
 
+  if (req.projectId) {
+    ensureIndex(fields.projectId - 1, req.projectId);
+  }
   if (req.featureModeIds && req.featureModeIds.length > 0) {
     ensureIndex(fields.featureModes - 1, [req.featureModeIds]);
   }
