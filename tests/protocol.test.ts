@@ -305,7 +305,7 @@ test("buildStreamGenerateInnerReq and encodeExt525001261 encode thinkingLevel, t
       prompt: "Analyze this",
       modeCategory: 1,
       thinkingLevel: 4,
-      featureModeIds: [13],
+      featureMode: 2,
       attachments: [
         {
           uploadRef: "/upload/ref123",
@@ -320,7 +320,8 @@ test("buildStreamGenerateInnerReq and encodeExt525001261 encode thinkingLevel, t
   assert.deepEqual((inner[0] as unknown[])[3], [
     [["/upload/ref123", null, null, "image/png"], "test.png"],
   ]);
-  assert.deepEqual(inner[55], [[13]]);
+  assert.equal(inner[49], 2);
+  assert.equal(inner[55], null);
   assert.equal(inner[79], 1);
   assert.equal(inner[80], 4);
 });
@@ -456,6 +457,8 @@ test("extractRpcIdsFromBundle handles renamed minified keys and extractProtocolF
       (b==null?0:b.modeVariantId)&&_.yg(a,29,b.modeVariantId);
       (b==null?0:b.routingVariantId)&&_.yg(a,30,b.routingVariantId);
     };
+    _.SETFM=function(a,b){return _.Hg(a,54,b)};
+    typeof a.Je==="number"&&_.SETFM(kb,a.Je);
     a.thinkingLevel&&_.Bg(kb,91,dDe(a.thinkingLevel));a.requestedModeCategory&&_.Bg(kb,90,bDe(a.requestedModeCategory));
   `;
   const rpcs = extractRpcIdsFromBundle(js);
@@ -467,6 +470,7 @@ test("extractRpcIdsFromBundle handles renamed minified keys and extractProtocolF
   assert.equal(proto.ext525001261?.modeCategory, 19);
   assert.equal(proto.ext525001261?.thinkingLevel, 21);
   assert.equal(proto.ext525001261?.modeVariantId, 29);
+  assert.equal(proto.streamGenerateReq?.featureMode, 54);
   assert.equal(proto.streamGenerateReq?.thinkingLevel, 91);
   assert.equal(proto.streamGenerateReq?.requestedModeCategory, 90);
 });
@@ -1407,7 +1411,8 @@ test("buildStreamGenerateInnerReq attaches notebooks at field 12 and projectId/g
     ["notebooks/dc594c3e-fad3-407f-94e2-48ed464d0564"],
   ]);
   assert.equal(inner[19], "gem_abc123");
-  assert.deepEqual(inner[55], [[13]]);
+  assert.equal(inner[49], 13);
+  assert.equal(inner[55], undefined);
 });
 
 test("parsers handle Notebooks, Gems, Scheduled Tasks, and Memories payloads", () => {

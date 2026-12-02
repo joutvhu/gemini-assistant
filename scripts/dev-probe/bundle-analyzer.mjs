@@ -131,11 +131,33 @@ export function inspectProtocolSubfieldHits(safeJs, blKey = BASELINE_WIZ_KEYS.bu
   const sgProjectMatch = safeJs.match(
     /\.projectId\);_\.[a-zA-Z0-9_$]+\([a-zA-Z0-9_$]+,(\d+),[a-zA-Z0-9_$]+\.projectId\)/,
   );
+  let sgFeatureModeHit = false;
+  if (sgMatch?.index !== undefined) {
+    const sgWindow = safeJs.slice(
+      Math.max(0, sgMatch.index - 1600),
+      sgMatch.index,
+    );
+    const fmSetterMatch = sgWindow.match(
+      /typeof [a-zA-Z0-9_$.]+==="number"&&([a-zA-Z0-9_$.]+)\([a-zA-Z0-9_$]+,[a-zA-Z0-9_$.]+\)/,
+    );
+    if (fmSetterMatch?.[1]) {
+      sgFeatureModeHit = new RegExp(
+        `${escapeRegExp(fmSetterMatch[1])}=function\\([a-z],[a-z]\\)\\{return _\\.[a-zA-Z0-9_$]+\\([a-z],(\\d+),[a-z]\\)\\}`,
+      ).test(safeJs);
+    }
+    if (!sgFeatureModeHit) {
+      sgFeatureModeHit =
+        /typeof [a-zA-Z0-9_$.]+==="number"&&_\.[a-zA-Z0-9_$]+\([a-zA-Z0-9_$]+,(\d+),[a-zA-Z0-9_$.]+\)/.test(
+          sgWindow,
+        );
+    }
+  }
   const sgHits = {
     projectId: Boolean(sgProjectMatch),
+    featureMode: sgFeatureModeHit,
     thinkingLevel: Boolean(sgMatch),
     requestedModeCategory: Boolean(sgMatch),
-    // featureModes is not dynamically extracted in extractProtocolFromBundle (baseline only)
+    // featureModes (field 56, gBe IOb.VJa tool options) is baseline-only
     featureModes: false,
   };
 
@@ -416,8 +438,9 @@ export function analyzeBundles(bundles, options = {}) {
     missedCategories.push("enums");
   }
   if (ext525001261Cmp.counts.missed > 0) missedCategories.push("ext525001261");
-  // streamGenerateReq.featureModes is intentionally baseline-only, so only flag if thinkingLevel/requestedModeCategory missed
+  // streamGenerateReq.featureModes (field 56 tool options) is intentionally baseline-only
   if (
+    streamGenerateReqCmp.items.featureMode?.status === "MISSED" ||
     streamGenerateReqCmp.items.thinkingLevel?.status === "MISSED" ||
     streamGenerateReqCmp.items.requestedModeCategory?.status === "MISSED"
   ) {

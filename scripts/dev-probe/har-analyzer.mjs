@@ -371,6 +371,10 @@ export function analyzeStreamGenerateInnerReq(
   const localeArr = Array.isArray(innerReq[1]) ? innerReq[1] : [];
   const convArr = Array.isArray(innerReq[2]) ? innerReq[2] : [];
 
+  const featureModeRaw =
+    innerReq[(streamFieldMap.featureMode ?? BASELINE_PROTOCOL.streamGenerateReq.featureMode) - 1];
+  const featureMode =
+    typeof featureModeRaw === "number" ? featureModeRaw : undefined;
   const featureSlot = innerReq[streamFieldMap.featureModes - 1];
   const featureModeIds =
     Array.isArray(featureSlot) && Array.isArray(featureSlot[0])
@@ -391,7 +395,7 @@ export function analyzeStreamGenerateInnerReq(
       conversationId: typeof convArr[0] === "string" ? convArr[0] : undefined,
       responseId: typeof convArr[1] === "string" ? convArr[1] : undefined,
       choiceId: typeof convArr[2] === "string" ? convArr[2] : undefined,
-      featureModeIds,
+      featureMode,
       modeCategory,
       thinkingLevel,
     },
@@ -431,6 +435,7 @@ export function analyzeStreamGenerateInnerReq(
     hasAttachments: Array.isArray(promptBlock[3]) && promptBlock[3].length > 0,
     locale: typeof localeArr[0] === "string" ? localeArr[0] : undefined,
     hasConversationId: Boolean(convArr[0]),
+    featureMode,
     featureModeIds,
     modeCategory,
     thinkingLevel,

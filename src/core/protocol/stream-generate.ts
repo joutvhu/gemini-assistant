@@ -41,6 +41,8 @@ export interface StreamGenerateRequest {
   modeVariantId?: string;
   modeCategory?: number;
   thinkingLevel?: number;
+  featureMode?: number;
+  /** @deprecated Legacy single-element array alias for `featureMode`. */
   featureModeIds?: number[];
   attachments?: UploadedAttachment[];
   notebookIds?: string[];
@@ -65,6 +67,7 @@ export function buildStreamGenerateInnerReq(
     | "attachments"
     | "notebookIds"
     | "projectId"
+    | "featureMode"
     | "featureModeIds"
     | "modeCategory"
     | "thinkingLevel"
@@ -120,8 +123,9 @@ export function buildStreamGenerateInnerReq(
   if (req.projectId) {
     ensureIndex(fields.projectId - 1, req.projectId);
   }
-  if (req.featureModeIds && req.featureModeIds.length > 0) {
-    ensureIndex(fields.featureModes - 1, [req.featureModeIds]);
+  const effectiveFeatureMode = req.featureMode ?? req.featureModeIds?.[0];
+  if (effectiveFeatureMode !== undefined && effectiveFeatureMode > 0) {
+    ensureIndex(fields.featureMode - 1, effectiveFeatureMode);
   }
   if (req.modeCategory !== undefined) {
     ensureIndex(fields.requestedModeCategory - 1, req.modeCategory);
@@ -390,9 +394,10 @@ function resolveAdaptiveTimeoutMs(req: StreamGenerateRequest): number {
     10,
   );
   if (Number.isFinite(envTimeout) && envTimeout > 0) return envTimeout;
-  const hasHeavyTool = req.featureModeIds?.some((id) =>
-    [1, 2, 11, 14, 21].includes(id),
-  );
+  const effectiveFeatureMode = req.featureMode ?? req.featureModeIds?.[0];
+  const hasHeavyTool =
+    effectiveFeatureMode !== undefined &&
+    [1, 2, 11, 14, 21].includes(effectiveFeatureMode);
   const isDeepThink = req.thinkingLevel === 3;
   if (hasHeavyTool || isDeepThink) {
     return 420_000;

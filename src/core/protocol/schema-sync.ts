@@ -27,6 +27,7 @@ export interface Ext525001261FieldMap {
 
 export interface StreamGenerateReqFieldMap {
   projectId: number;
+  featureMode: number;
   featureModes: number;
   requestedModeCategory: number;
   thinkingLevel: number;
@@ -210,6 +211,7 @@ export const BASELINE_PROTOCOL: ProtocolSchemaMap = {
   },
   streamGenerateReq: {
     projectId: 20,
+    featureMode: 50,
     featureModes: 56,
     requestedModeCategory: 80,
     thinkingLevel: 81,
@@ -500,10 +502,32 @@ export function extractProtocolFromBundle(jsText: string): Partial<ProtocolSchem
   const sgProjectMatch = jsText.match(
     /\.projectId\);_\.[a-zA-Z0-9_$]+\([a-zA-Z0-9_$]+,(\d+),[a-zA-Z0-9_$]+\.projectId\)/,
   );
-  if (sgMatch || sgProjectMatch) {
+  let sgFeatureMode: number | undefined;
+  if (sgMatch?.index !== undefined) {
+    const sgWindow = jsText.slice(
+      Math.max(0, sgMatch.index - 1600),
+      sgMatch.index,
+    );
+    const fmSetterMatch = sgWindow.match(
+      /typeof [a-zA-Z0-9_$.]+==="number"&&([a-zA-Z0-9_$.]+)\([a-zA-Z0-9_$]+,[a-zA-Z0-9_$.]+\)/,
+    );
+    if (fmSetterMatch?.[1]) {
+      sgFeatureMode = resolveSetterFieldNumber(jsText, fmSetterMatch[1]);
+    }
+    if (!sgFeatureMode) {
+      const fmInlineMatch = sgWindow.match(
+        /typeof [a-zA-Z0-9_$.]+==="number"&&_\.[a-zA-Z0-9_$]+\([a-zA-Z0-9_$]+,(\d+),[a-zA-Z0-9_$.]+\)/,
+      );
+      if (fmInlineMatch?.[1]) {
+        sgFeatureMode = Number(fmInlineMatch[1]);
+      }
+    }
+  }
+  if (sgMatch || sgProjectMatch || sgFeatureMode) {
     out.streamGenerateReq = {
       ...BASELINE_PROTOCOL.streamGenerateReq,
       ...(sgProjectMatch ? { projectId: Number(sgProjectMatch[1]) } : {}),
+      ...(sgFeatureMode ? { featureMode: sgFeatureMode } : {}),
       ...(sgMatch
         ? {
             thinkingLevel: Number(sgMatch[1]),
@@ -817,7 +841,8 @@ export class SchemaRegistry {
       Object.keys(this.current.rpcids).length >= Object.keys(BASELINE_RPCIDS).length &&
       this.current.wizKeys?.at &&
       this.current.enums?.featureModes &&
-      this.current.protocol?.ext525001261
+      this.current.protocol?.ext525001261 &&
+      this.current.protocol?.streamGenerateReq?.featureMode !== undefined
     ) {
       return this.current;
     }

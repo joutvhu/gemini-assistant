@@ -971,7 +971,7 @@ export class GeminiAssistantClient {
             modeVariantId: resolvedMode.detail?.modeVariantId,
             modeCategory: resolvedMode.detail?.modeCategory,
             thinkingLevel: resolvedThinkingLevel,
-            featureModeIds: resolvedTool ? [resolvedTool.featureModeId] : undefined,
+            featureMode: resolvedTool?.featureModeId,
             attachments:
               uploadedAttachments.length > 0 ? uploadedAttachments : undefined,
             notebookIds:
