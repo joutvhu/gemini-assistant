@@ -1,0 +1,225 @@
+const SENSITIVE_HEADER_NAMES = new Set([
+  "cookie",
+  "set-cookie",
+  "authorization",
+  "x-server-token",
+  "proxy-authorization",
+]);
+
+const SENSITIVE_OBJECT_KEYS = new Set([
+  "at",
+  "snlm0e",
+  "gaiaid",
+  "s06grb",
+  "servertoken",
+  "pi9wob",
+  "cookie",
+  "set-cookie",
+  "authorization",
+  "x-server-token",
+]);
+
+function escapeRegExp(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function headerPlaceholder(lowerName) {
+  if (lowerName === "cookie" || lowerName === "set-cookie") {
+    return "[REDACTED_COOKIE]";
+  }
+  if (lowerName === "authorization" || lowerName === "proxy-authorization") {
+    return "[REDACTED_AUTHORIZATION]";
+  }
+  if (lowerName === "x-server-token") {
+    return "[REDACTED_SERVER_TOKEN]";
+  }
+  return "[REDACTED_SECRET]";
+}
+
+export function collectSecretsFromWiz(wizRaw, resolvedWiz = null) {
+  const secrets = new Set();
+  const add = (v) => {
+    if (typeof v === "string" && v.trim().length >= 6) {
+      secrets.add(v.trim());
+    }
+  };
+  if (wizRaw && typeof wizRaw === "object") {
+    add(wizRaw.SNlM0e);
+    add(wizRaw.S06Grb);
+    add(wizRaw.PI9WOb);
+    for (const [k, v] of Object.entries(wizRaw)) {
+      const kl = k.toLowerCase();
+      if (
+        (kl === "at" || kl === "gaiaid" || kl === "servertoken") &&
+        typeof v === "string"
+      ) {
+        add(v);
+      }
+    }
+  }
+  if (resolvedWiz && typeof resolvedWiz === "object") {
+    add(resolvedWiz.at);
+    add(resolvedWiz.gaiaId);
+    add(resolvedWiz.serverToken);
+  }
+  return [...secrets];
+}
+
+export function redactString(text, extraSecrets = []) {
+  if (typeof text !== "string" || text.length === 0) return text;
+  let out = text;
+
+  // Redact SAPISIDHASH / SAPISID1PHASH / SAPISID3PHASH tokens
+  out = out.replace(
+    /\bSAPISID(?:1P|3P)?HASH\s+[0-9]+_[0-9a-fA-F]+(?:\s+SAPISID(?:1P|3P)?HASH\s+[0-9]+_[0-9a-fA-F]+)*/g,
+    "[REDACTED_SAPISIDHASH]",
+  );
+
+  // Redact inline HTTP header lines (e.g. inside $httpHeaders or raw dumps)
+  out = out.replace(
+    /(^|[\r\n])(Authorization|X-Server-Token|Cookie|Set-Cookie)\s*:\s*([^\r\n]+)/gi,
+    (_m, prefix, name) => `${prefix}${name}:${headerPlaceholder(name.toLowerCase())}`,
+  );
+
+  // Redact form-encoded `at=` parameters
+  out = out.replace(/(^|[?&])at=([^&\s"'<>]+)/g, "$1at=[REDACTED_AT]");
+
+  // Redact explicit WIZ JSON fields (`"SNlM0e":"..."`, `"S06Grb":"..."`, `"PI9WOb":"..."`)
+  out = out.replace(
+    /"(SNlM0e|S06Grb|PI9WOb|gaiaId)"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"/g,
+    (_m, key) => {
+      const tag =
+        key === "SNlM0e"
+          ? "AT"
+          : key === "PI9WOb"
+            ? "SERVER_TOKEN"
+            : "GAIA_ID";
+      return `"${key}":"[REDACTED_${tag}]"`;
+    },
+  );
+
+  // Redact known literal secret values and their URL-encoded variants
+  for (const secret of extraSecrets) {
+    if (typeof secret !== "string" || secret.length < 6) continue;
+    if (out.includes(secret)) {
+      out = out.replace(new RegExp(escapeRegExp(secret), "g"), "[REDACTED_SECRET]");
+    }
+    const encoded = encodeURIComponent(secret);
+    if (encoded !== secret && encoded.length >= 6 && out.includes(encoded)) {
+      out = out.replace(new RegExp(escapeRegExp(encoded), "g"), "[REDACTED_SECRET]");
+    }
+  }
+
+  return out;
+}
+
+export function redactUrl(rawUrl, extraSecrets = []) {
+  if (typeof rawUrl !== "string" || rawUrl.length === 0) return rawUrl;
+  try {
+    const u = new URL(rawUrl);
+    if (u.searchParams.has("$httpHeaders")) {
+      const hh = u.searchParams.get("$httpHeaders") ?? "";
+      u.searchParams.set("$httpHeaders", redactString(hh, extraSecrets));
+    }
+    if (u.searchParams.has("at")) {
+      u.searchParams.set("at", "[REDACTED_AT]");
+    }
+    return redactString(u.toString(), extraSecrets);
+  } catch {
+    return redactString(rawUrl, extraSecrets);
+  }
+}
+
+export function redactHeaders(headers, extraSecrets = []) {
+  if (!headers) return headers;
+  if (Array.isArray(headers)) {
+    return headers.map((h) => {
+      if (!h || typeof h !== "object") return h;
+      const name = String(h.name ?? "");
+      const lower = name.toLowerCase();
+      if (SENSITIVE_HEADER_NAMES.has(lower)) {
+        return { ...h, value: headerPlaceholder(lower) };
+      }
+      return {
+        ...h,
+        value:
+          typeof h.value === "string"
+            ? redactString(h.value, extraSecrets)
+            : h.value,
+      };
+    });
+  }
+  if (typeof headers === "object") {
+    const out = {};
+    for (const [k, v] of Object.entries(headers)) {
+      const lower = k.toLowerCase();
+      if (SENSITIVE_HEADER_NAMES.has(lower)) {
+        out[k] = headerPlaceholder(lower);
+      } else if (typeof v === "string") {
+        out[k] = redactString(v, extraSecrets);
+      } else {
+        out[k] = v;
+      }
+    }
+    return out;
+  }
+  return headers;
+}
+
+export function redactObject(value, extraSecrets = [], seen = new WeakSet()) {
+  if (value == null) return value;
+  if (typeof value === "string") {
+    return redactString(value, extraSecrets);
+  }
+  if (typeof value !== "object") return value;
+  if (seen.has(value)) return "[Circular]";
+  seen.add(value);
+
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => redactObject(item, extraSecrets, seen));
+    }
+
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      const lower = k.toLowerCase();
+      if (lower === "headers" && (Array.isArray(v) || (v && typeof v === "object"))) {
+        out[k] = redactHeaders(v, extraSecrets);
+        continue;
+      }
+      if (lower === "cookies" && Array.isArray(v)) {
+        out[k] = v.map((c) =>
+          c && typeof c === "object"
+            ? { ...c, value: "[REDACTED_COOKIE]" }
+            : "[REDACTED_COOKIE]",
+        );
+        continue;
+      }
+      if (lower === "url" && typeof v === "string") {
+        out[k] = redactUrl(v, extraSecrets);
+        continue;
+      }
+      if (SENSITIVE_OBJECT_KEYS.has(lower)) {
+        if (typeof v === "string" && v.length > 0) {
+          if (lower === "at" || lower === "snlm0e") out[k] = "[REDACTED_AT]";
+          else if (lower === "gaiaid" || lower === "s06grb") out[k] = "[REDACTED_GAIA_ID]";
+          else if (lower === "servertoken" || lower === "pi9wob" || lower === "x-server-token") {
+            out[k] = "[REDACTED_SERVER_TOKEN]";
+          } else {
+            out[k] = "[REDACTED_SECRET]";
+          }
+          continue;
+        }
+      }
+      out[k] = redactObject(v, extraSecrets, seen);
+    }
+    return out;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+export function redactHarEntry(entry, extraSecrets = []) {
+  if (!entry || typeof entry !== "object") return entry;
+  return redactObject(entry, extraSecrets);
+}

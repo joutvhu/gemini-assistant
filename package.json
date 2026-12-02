@@ -23,7 +23,9 @@
     "bump:major": "npm version major --no-git-tag-version && npm install",
     "local:pack": "node scripts/local-pkg.mjs pack",
     "local:publish": "node scripts/local-pkg.mjs publish",
-    "local:uninstall": "node scripts/local-pkg.mjs uninstall"
+    "local:uninstall": "node scripts/local-pkg.mjs uninstall",
+    "dev:doctor": "node scripts/dev-probe/doctor.mjs",
+    "dev:cdp": "node scripts/dev-probe/cdp-recorder.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
