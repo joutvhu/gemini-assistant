@@ -45,6 +45,7 @@ GeminiAssistantClient (`src/core/client.ts`)
 - **Build pipeline (`scripts/build.mjs`)**: compiles TypeScript (`tsc`) and minifies `dist/` with `esbuild`.
 - **External tests (`tests/*.test.ts`)**: import from the single built entrypoint (`../dist/index.js`), are type-checked with `tsconfig.test.json` (`noEmit: true`), and run via `npm test` (`node --test tests/*.test.ts`). Do not place test files under `src/`.
 - **Local global packaging (`scripts/local-pkg.mjs`)**: `npm run local:pack`, `npm run local:publish`, `npm run local:uninstall`.
+- **Dev-only protocol debugging (`scripts/dev-probe/`)**: `doctor.mjs` (`npm run dev:doctor`) and `cdp-recorder.mjs` (`npm run dev:cdp`) stay outside `src/` and `dist/` (excluded by `"files": ["dist"]` in `package.json`) so diagnostic/capture tooling and raw payloads are never shipped in the production CLI/MCP binary. All reports, snippets, captures, and cloned profiles are written under `tmp/dev-probe/` (gitignored) with secrets redacted.
 
 ### Local Persistent Data (`%LOCALAPPDATA%\gemini-assistant\` on Windows, `$XDG_DATA_HOME/gemini-assistant` or `~/.local/share/gemini-assistant` elsewhere)
 Override location with `GEMINI_ASSISTANT_HOME`.
@@ -178,17 +179,64 @@ Because Google's Closure Compiler minifies variable/property names but preserves
 
 ---
 
-### Step 3: Capture a Live HAR & Inspect with REA
-When runtime network payloads change (e.g. `StreamGenerate` response shape, `v1/processSession` protobufs, or cookie rotation):
+### Step 3: Run Dev-Only Protocol Doctor & Capture Tools (`scripts/dev-probe/`)
+Before manually grepping large bundles or reading raw HARs, use the dev-only toolkit under `scripts/dev-probe/` (requires `npm run build` first; runs outside `src/`/`dist/` and redacts `Cookie`, `Set-Cookie`, `Authorization`, `X-Server-Token`, `SNlM0e`/`at`, `SAPISIDHASH`, and `gaiaId` before writing to `tmp/dev-probe/`).
+
+#### A. Bundle Coverage & Anchor Snippet Dumper (`doctor.mjs bundle`)
+Check whether `extractRpcIdsFromBundle`, `extractWizKeysFromBundle`, `extractEnumsFromBundle`, `extractProtocolFromBundle`, `extractProcessSessionPathFromBundle`, and `extractWaaApiKeyFromBundle` still match, surface silent `BASELINE_*` fallbacks (`MISSED`), list newly added RPCs/enums (`FEATURE_MODE_*`, `MODE_CATEGORY_*`, `THINKING_LEVEL_*`), and dump formatted ~1000-char snippets around stable anchors to `tmp/dev-probe/snippets/`:
+
+```powershell
+# Against the live public gemini.google.com JS bundle (no auth required)
+npm run dev:doctor -- bundle live
+
+# Or against an exported .har, local .js bundle, or cdp-recorder capture directory
+npm run dev:doctor -- bundle gemini.google.com.har --snippets
+```
+
+#### B. HAR / Capture Protocol Audit & Diff (`doctor.mjs har`)
+Parses `/app`, JS bundles, `batchexecute`, `StreamGenerate`, `processSession`, `upload`, and `gg-dl` entries; runs current `dist/index.js` parsers; decodes browser `x-goog-ext-525001261-bin` and `f.req` (`innerReq`) payloads to diff against `encodeExt525001261` / `buildStreamGenerateInnerReq`; and flags anomalies (`UNKNOWN_CAND_SHAPE`, `EXT525001261_DIFF`, `INNER_REQ_EXTRA_FIELDS`) into `tmp/dev-probe/reports/`:
+
+```powershell
+npm run dev:doctor -- har gemini.google.com.har
+# Also accepts a cdp-recorder capture folder:
+npm run dev:doctor -- har tmp/dev-probe/captures/<timestamp>
+```
+
+#### C. Isolated Read-Only Live Smoke Check (`doctor.mjs live`)
+Copies auth/schema state into `tmp/dev-probe/live-home/` (`GEMINI_ASSISTANT_HOME` override) and runs a 5-layer read-only check (`cookies -> bootstrap -> bundleSync -> GetUserStatus -> ListConversations(limit:1)`) without generating media or mutating sessions:
+
+```powershell
+npm run dev:doctor -- live --rotate
+```
+
+#### D. CDP Browser Recorder & UI Inspector (`cdp-recorder.mjs`)
+Safely clones `browser-profile/` (or `--profile <dir>`) to `tmp/dev-probe/browser-profile/` before launching headed Chrome/Edge with `--remote-debugging-port=0` (never use `--remote-debugging-port` to sign in). Use this to inspect new UI buttons/menus and capture sanitized network traffic for new Gemini Web features:
+
+```powershell
+# 1. Open headed Chrome/Edge, interact manually, and save sanitized capture (+ optional analysis)
+npm run dev:cdp -- open --analyze
+
+# 2. Snapshot visible mode/thinking/tools UI controls and diff against an earlier snapshot
+npm run dev:cdp -- inspect-ui --open-tools --screenshot
+npm run dev:cdp -- diff-ui <old-ui-tree.json> <new-ui-tree.json>
+
+# 3. Explicitly click a UI target, submit a test prompt, and auto-run doctor analysis
+npm run dev:cdp -- probe --click "Canvas" --prompt "Reply only: OK"
+```
+
+---
+
+### Step 4: Manual HAR Capture & Inspection with REA
+When deeper manual inspection is needed (e.g. comparing raw WebChannel frames or non-standard flows):
 
 1. Open `https://gemini.google.com/app` in Chrome/Edge -> DevTools (`F12`) -> **Network** -> enable **Preserve log** -> clear log.
 2. Reproduce the failing action (reload `/app`, switch modes/thinking level, attach a file, send a prompt, list/open/rename/delete a chat).
 3. **Export HAR (sanitized)** (never commit `.har` files; `*.har` is in `.gitignore`).
-4. Analyze with REA (`rea inspect-web-network-capture <path> har --max-input-bytes 250000000 --max-reply-bytes 500000000 --detail summary --evidence_output <out.json> --json`) or extract the `batchexecute` / `StreamGenerate` / `vLefie` JS entries from the HAR.
+4. Run `npm run dev:doctor -- har <path.har>` first; if needed, inspect further with REA (`rea inspect-web-network-capture <path> har --max-input-bytes 250000000 --max-reply-bytes 500000000 --detail summary --evidence_output <out.json> --json`).
 
 ---
 
-### Step 4: Inspect Updated Windows Gemini Desktop App (with REA)
+### Step 5: Inspect Updated Windows Gemini Desktop App (with REA)
 When `%LOCALAPPDATA%\Google\Gemini\app-<version>` updates:
 
 ```powershell

@@ -18,3 +18,4 @@
 - **Verify changes:** Run `npm test` (builds `dist/`, typechecks `tsconfig.test.json`, runs `node --test tests/*.test.ts`) and `npx tsc --noEmit`.
 - **Local global install:** Run `npm run local:publish` (`scripts/local-pkg.mjs`). On Windows, if running `gemini-assistant` MCP processes lock `impit-node.*.node` (`EBUSY`/`EPERM`), close the MCP client/IDE before re-running.
 - **Protocol maintenance:** Read `docs/MAINTENANCE.md` before modifying `WIZ_global_data`, `SchemaSync`, `GetUserStatus`, `StreamGenerate`, `media-parse`, or media/watermark download code.
+- **Dev-only protocol diagnostics (`scripts/dev-probe/`):** Never add debug/trace commands or flags to `src/` or `dist/`. Use `npm run dev:doctor` (`scripts/dev-probe/doctor.mjs`) and `npm run dev:cdp` (`scripts/dev-probe/cdp-recorder.mjs`) for bundle coverage checks, sanitized HAR/capture audits, UI diffing, and CDP request probing (outputs stay under `tmp/dev-probe/`).
