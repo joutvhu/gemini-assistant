@@ -4,6 +4,7 @@ import path from "node:path";
 import {
   findLocalBrowserExecutable,
   getBrowserProfileDir,
+  parseWizGlobalDataFromHtml,
 } from "../../dist/index.js";
 import {
   buildDomInspectExpression,
@@ -22,7 +23,12 @@ import {
   TMP_PROBE_ROOT,
   writeJsonUtf8,
 } from "./paths.mjs";
-import { redactObject, redactString, redactUrl } from "./redact.mjs";
+import {
+  collectSecretsFromWiz,
+  redactObject,
+  redactString,
+  redactUrl,
+} from "./redact.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -362,21 +368,41 @@ function attachNetworkRecorder(client) {
         ]);
       }
       const all = [...active.values()];
+      const extraSecretSet = new Set();
+      for (const e of all) {
+        if (
+          typeof e.responseBody === "string" &&
+          e.responseBody.includes("WIZ_global_data")
+        ) {
+          try {
+            const wiz = parseWizGlobalDataFromHtml(e.responseBody);
+            for (const s of collectSecretsFromWiz(wiz)) {
+              extraSecretSet.add(s);
+            }
+          } catch {
+            // ignore non-HTML / partial WIZ payloads
+          }
+        }
+      }
+      const extraSecrets = [...extraSecretSet];
       return all.map((e) =>
-        redactObject({
-          requestId: e.requestId,
-          startedAt: e.startedAt,
-          method: e.method,
-          url: redactUrl(e.url),
-          status: e.status,
-          mimeType: e.mimeType,
-          completed: e.completed,
-          failedError: e.failedError,
-          requestHeaders: e.requestHeaders,
-          responseHeaders: e.responseHeaders,
-          requestBody: redactString(e.requestBody),
-          responseBody: redactString(e.responseBody),
-        }),
+        redactObject(
+          {
+            requestId: e.requestId,
+            startedAt: e.startedAt,
+            method: e.method,
+            url: redactUrl(e.url, extraSecrets),
+            status: e.status,
+            mimeType: e.mimeType,
+            completed: e.completed,
+            failedError: e.failedError,
+            requestHeaders: e.requestHeaders,
+            responseHeaders: e.responseHeaders,
+            requestBody: redactString(e.requestBody, extraSecrets),
+            responseBody: redactString(e.responseBody, extraSecrets),
+          },
+          extraSecrets,
+        ),
       );
     },
     hasCompletedMatching(predicate) {

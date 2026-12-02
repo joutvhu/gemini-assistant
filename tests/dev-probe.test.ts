@@ -54,15 +54,19 @@ test("redact utilities scrub Cookie, Set-Cookie, Authorization, X-Server-Token, 
       request: {
         url: psUrl,
         headers: [
-          { name: "Cookie", value: "__Secure-1PSID=verysecret" },
+          { name: "Cookie", value: "__Secure-1PSID=verysecret; SAPISID=alsosecret" },
           { name: "Authorization", value: "SAPISIDHASH 123_deadbeef" },
           { name: "X-Server-Token", value: "serverTokenSecretXYZ" },
         ],
+        requestHeaders: {
+          Cookie: "__Secure-1PSID=verysecret; NID=nidsecret",
+          "Proxy-Authorization": "Basic supersecret",
+        },
         cookies: [{ name: "__Secure-1PSID", value: "verysecret" }],
         postData: { text: body },
       },
       response: {
-        headers: [{ name: "Set-Cookie", value: "__Secure-1PSIDTS=newsecret; Path=/" }],
+        headers: [{ name: "Set-Cookie", value: "__Secure-1PSIDTS=newsecret; Path=/; HttpOnly" }],
         content: {
           text: JSON.stringify(wiz),
         },
@@ -73,11 +77,32 @@ test("redact utilities scrub Cookie, Set-Cookie, Authorization, X-Server-Token, 
 
   const serialized = JSON.stringify(entry);
   assert.ok(!serialized.includes("verysecret"));
+  assert.ok(!serialized.includes("alsosecret"));
+  assert.ok(!serialized.includes("nidsecret"));
+  assert.ok(!serialized.includes("supersecret"));
   assert.ok(!serialized.includes("newsecret"));
   assert.ok(!serialized.includes("123_deadbeef"));
   assert.ok(!serialized.includes("serverTokenSecretXYZ"));
   assert.ok(!serialized.includes("AJuLMu2secretAtToken"));
   assert.ok(!serialized.includes("109876543210987654321"));
+
+  // Preserve field/cookie names and Set-Cookie attributes while redacting values
+  assert.equal(
+    entry.request.headers[0].value,
+    "__Secure-1PSID=[REDACTED_COOKIE]; SAPISID=[REDACTED_COOKIE]",
+  );
+  assert.equal(
+    entry.request.requestHeaders.Cookie,
+    "__Secure-1PSID=[REDACTED_COOKIE]; NID=[REDACTED_COOKIE]",
+  );
+  assert.equal(
+    entry.request.requestHeaders["Proxy-Authorization"],
+    "[REDACTED_AUTHORIZATION]",
+  );
+  assert.equal(
+    entry.response.headers[0].value,
+    "__Secure-1PSIDTS=[REDACTED_COOKIE]; Path=/; HttpOnly",
+  );
 
   // Shared non-circular references should both be preserved (not marked [Circular])
   const shared = { MODE_CATEGORY_NEW: 99 };

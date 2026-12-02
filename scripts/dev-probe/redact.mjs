@@ -23,9 +23,12 @@ function escapeRegExp(str) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function headerPlaceholder(lowerName) {
-  if (lowerName === "cookie" || lowerName === "set-cookie") {
-    return "[REDACTED_COOKIE]";
+function headerPlaceholder(lowerName, rawValue = "") {
+  if (lowerName === "cookie") {
+    return redactCookieListValue(rawValue);
+  }
+  if (lowerName === "set-cookie") {
+    return redactSetCookieValue(rawValue);
   }
   if (lowerName === "authorization" || lowerName === "proxy-authorization") {
     return "[REDACTED_AUTHORIZATION]";
@@ -34,6 +37,43 @@ function headerPlaceholder(lowerName) {
     return "[REDACTED_SERVER_TOKEN]";
   }
   return "[REDACTED_SECRET]";
+}
+
+function redactCookieListValue(rawValue) {
+  if (typeof rawValue !== "string" || rawValue.trim().length === 0) {
+    return "[REDACTED_COOKIE]";
+  }
+  const parts = rawValue.split(";");
+  const redactedParts = [];
+  let matchedPair = false;
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const eqIdx = trimmed.indexOf("=");
+    if (eqIdx > 0) {
+      matchedPair = true;
+      const name = trimmed.slice(0, eqIdx).trim();
+      redactedParts.push(`${name}=[REDACTED_COOKIE]`);
+    } else {
+      redactedParts.push("[REDACTED_COOKIE]");
+    }
+  }
+  return matchedPair ? redactedParts.join("; ") : "[REDACTED_COOKIE]";
+}
+
+function redactSetCookieValue(rawValue) {
+  if (typeof rawValue !== "string" || rawValue.trim().length === 0) {
+    return "[REDACTED_COOKIE]";
+  }
+  const semiIdx = rawValue.indexOf(";");
+  const firstPart = semiIdx === -1 ? rawValue : rawValue.slice(0, semiIdx);
+  const attrsPart = semiIdx === -1 ? "" : rawValue.slice(semiIdx);
+  const eqIdx = firstPart.indexOf("=");
+  if (eqIdx <= 0) {
+    return `[REDACTED_COOKIE]${attrsPart}`;
+  }
+  const cookieName = firstPart.slice(0, eqIdx).trim();
+  return `${cookieName}=[REDACTED_COOKIE]${attrsPart}`;
 }
 
 export function collectSecretsFromWiz(wizRaw, resolvedWiz = null) {
@@ -77,8 +117,9 @@ export function redactString(text, extraSecrets = []) {
 
   // Redact inline HTTP header lines (e.g. inside $httpHeaders or raw dumps)
   out = out.replace(
-    /(^|[\r\n])(Authorization|X-Server-Token|Cookie|Set-Cookie)\s*:\s*([^\r\n]+)/gi,
-    (_m, prefix, name) => `${prefix}${name}:${headerPlaceholder(name.toLowerCase())}`,
+    /(^|[\r\n])(Authorization|Proxy-Authorization|X-Server-Token|Cookie|Set-Cookie)\s*:\s*([^\r\n]+)/gi,
+    (_m, prefix, name, val) =>
+      `${prefix}${name}:${headerPlaceholder(name.toLowerCase(), val)}`,
   );
 
   // Redact form-encoded `at=` parameters
@@ -138,7 +179,10 @@ export function redactHeaders(headers, extraSecrets = []) {
       const name = String(h.name ?? "");
       const lower = name.toLowerCase();
       if (SENSITIVE_HEADER_NAMES.has(lower)) {
-        return { ...h, value: headerPlaceholder(lower) };
+        return {
+          ...h,
+          value: headerPlaceholder(lower, typeof h.value === "string" ? h.value : ""),
+        };
       }
       return {
         ...h,
@@ -154,7 +198,7 @@ export function redactHeaders(headers, extraSecrets = []) {
     for (const [k, v] of Object.entries(headers)) {
       const lower = k.toLowerCase();
       if (SENSITIVE_HEADER_NAMES.has(lower)) {
-        out[k] = headerPlaceholder(lower);
+        out[k] = headerPlaceholder(lower, typeof v === "string" ? v : "");
       } else if (typeof v === "string") {
         out[k] = redactString(v, extraSecrets);
       } else {
@@ -183,7 +227,12 @@ export function redactObject(value, extraSecrets = [], seen = new WeakSet()) {
     const out = {};
     for (const [k, v] of Object.entries(value)) {
       const lower = k.toLowerCase();
-      if (lower === "headers" && (Array.isArray(v) || (v && typeof v === "object"))) {
+      if (
+        (lower === "headers" ||
+          lower === "requestheaders" ||
+          lower === "responseheaders") &&
+        (Array.isArray(v) || (v && typeof v === "object"))
+      ) {
         out[k] = redactHeaders(v, extraSecrets);
         continue;
       }

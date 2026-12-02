@@ -203,7 +203,7 @@ npm run dev:doctor -- har tmp/dev-probe/captures/<timestamp>
 ```
 
 #### C. Isolated Read-Only Live Smoke Check (`doctor.mjs live`)
-Copies auth/schema state into `tmp/dev-probe/live-home/` (`GEMINI_ASSISTANT_HOME` override) and runs a 5-layer read-only check (`cookies -> bootstrap -> bundleSync -> GetUserStatus -> ListConversations(limit:1)`) without generating media or mutating sessions:
+Copies auth/schema state and `browser-profile/` into `tmp/dev-probe/live-home/` (`GEMINI_ASSISTANT_HOME` override) and runs a 5-layer read-only check (`cookies -> bootstrap -> bundleSync -> GetUserStatus -> ListConversations(limit:1)`) without generating media or mutating sessions. When Tier 1 `RotateCookies` returns HTTP 200 without restoring `SNlM0e`, `live` automatically exercises Tier 2 headless `browser-profile` refresh inside the isolated directory (pass `--no-recover` to disable Tier 2):
 
 ```powershell
 npm run dev:doctor -- live --rotate

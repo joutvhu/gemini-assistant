@@ -1,16 +1,20 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  AuthRequiredError,
   CookieStore,
   BrowserHttpClient,
   SchemaRegistry,
   fetchUserStatusCapabilities,
   fetchWizBootstrap,
+  getBrowserProfileDir,
   getDataDir,
   listRemoteConversations,
+  refreshCookiesWithBrowserProfile,
   rotateGoogleCookies,
 } from "../../dist/index.js";
 import { analyzeBundles, loadBundlesFromTarget } from "./bundle-analyzer.mjs";
+import { cloneBrowserProfile } from "./cdp-helpers.mjs";
 import { analyzeCaptureAndWriteReport } from "./har-analyzer.mjs";
 import {
   ensureDir,
@@ -44,6 +48,7 @@ Subcommands:
 Options:
   --account <n>       Account index for live check (default: 0)
   --rotate            Force RotateCookies check during live smoke test
+  --no-recover        Disable Tier 2 headless browser-profile refresh in live check
   --snippets          Always dump anchor snippets to tmp/dev-probe/snippets/
   --snippets-dir <d>  Custom snippet output directory (must be under tmp/dev-probe/)
   --out <file>        Custom JSON report path (must be under tmp/dev-probe/)
@@ -65,6 +70,8 @@ function parseCliArgs(argv) {
       flags.snippets = true;
     } else if (arg === "--rotate") {
       flags.rotate = true;
+    } else if (arg === "--no-recover") {
+      flags.noRecover = true;
     } else if (arg === "--out" && argv[i + 1]) {
       flags.out = argv[++i];
     } else if (arg === "--snippets-dir" && argv[i + 1]) {
@@ -270,6 +277,7 @@ async function cmdHar(targetPath, flags) {
 
 function setupIsolatedLiveHome() {
   const realHome = getDataDir();
+  const realProfileDir = getBrowserProfileDir();
   ensureDir(LIVE_HOME_DIR);
   for (const fname of ["cookies.enc.json", "master.key", "schema-overrides.json"]) {
     const src = path.join(realHome, fname);
@@ -278,10 +286,16 @@ function setupIsolatedLiveHome() {
       fs.copyFileSync(src, dst);
     }
   }
+  const isolatedProfileDir = path.join(LIVE_HOME_DIR, "browser-profile");
+  const hasRealProfile = fs.existsSync(realProfileDir);
+  if (hasRealProfile) {
+    cloneBrowserProfile(realProfileDir, isolatedProfileDir);
+  }
   process.env.GEMINI_ASSISTANT_HOME = LIVE_HOME_DIR;
   return {
     sourceHome: realHome,
     isolatedHome: LIVE_HOME_DIR,
+    hasClonedProfile: hasRealProfile,
     cookiesPath: path.join(LIVE_HOME_DIR, "cookies.enc.json"),
     keyPath: path.join(LIVE_HOME_DIR, "master.key"),
     schemaCachePath: path.join(LIVE_HOME_DIR, "schema-cache.json"),
@@ -338,10 +352,58 @@ async function cmdLive(flags) {
 
   if (cookieLayer.ok) {
     const bootstrapLayer = await runLayer("bootstrap", async () => {
-      wiz = await fetchWizBootstrap(http, accountIndex, {
-        wizKeys: schemaRegistry.getWizKeys(),
-        syncedBuildLabel: schemaRegistry.getSchema().buildLabel,
-      });
+      let recoveryTier = "none";
+      let tier1Rotate = null;
+      let tier2BrowserRefresh = null;
+
+      try {
+        wiz = await fetchWizBootstrap(http, accountIndex, {
+          wizKeys: schemaRegistry.getWizKeys(),
+          syncedBuildLabel: schemaRegistry.getSchema().buildLabel,
+        });
+      } catch (err) {
+        if (!(err instanceof AuthRequiredError) || flags.noRecover) {
+          throw err;
+        }
+        // Tier 1: force RotateCookies if initial check had ifDueOnly=true
+        if (!flags.rotate) {
+          tier1Rotate = await rotateGoogleCookies(cookieStore, http, {
+            ifDueOnly: false,
+          }).catch(() => null);
+          try {
+            wiz = await fetchWizBootstrap(http, accountIndex, {
+              wizKeys: schemaRegistry.getWizKeys(),
+              syncedBuildLabel: schemaRegistry.getSchema().buildLabel,
+            });
+            recoveryTier = "tier1_rotate";
+          } catch (tier1Err) {
+            if (!(tier1Err instanceof AuthRequiredError)) throw tier1Err;
+          }
+        }
+        // Tier 2: silent headless refresh using cloned isolated browser-profile
+        if (!wiz && iso.hasClonedProfile) {
+          const refreshed = await refreshCookiesWithBrowserProfile({
+            accountIndex,
+          });
+          tier2BrowserRefresh = {
+            attempted: true,
+            refreshedCount: refreshed?.length ?? 0,
+          };
+          if (refreshed && refreshed.length > 0) {
+            await cookieStore.upsertManyLocked(refreshed);
+            recoveryTier = "tier2_browser_profile";
+            wiz = await fetchWizBootstrap(http, accountIndex, {
+              wizKeys: schemaRegistry.getWizKeys(),
+              syncedBuildLabel: schemaRegistry.getSchema().buildLabel,
+            });
+          } else {
+            throw err;
+          }
+        } else if (!wiz) {
+          throw err;
+        }
+      }
+
       return {
         buildLabel: wiz.buildLabel,
         locale: wiz.locale,
@@ -350,6 +412,9 @@ async function cmdLive(flags) {
         hasFSid: Boolean(wiz.fSid),
         hasApiKey: Boolean(wiz.apiKey),
         hasServerToken: Boolean(wiz.serverToken),
+        recoveryTier,
+        ...(tier1Rotate ? { tier1Rotate } : {}),
+        ...(tier2BrowserRefresh ? { tier2BrowserRefresh } : {}),
       };
     });
     layers.push(bootstrapLayer);
