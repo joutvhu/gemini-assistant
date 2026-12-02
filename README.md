@@ -91,6 +91,44 @@ The server uses stdio and reuses your CLI sign-in when the client runs under the
 
 Prompts and attached files are sent to Gemini. Only submit content you're allowed to share with Google.
 
+## Environment variables
+
+These settings are optional. They apply to both the CLI and the MCP server started with `gemini-assistant mcp`.
+
+| Variable | Default | Use it to |
+| --- | --- | --- |
+| `GEMINI_ASSISTANT_HOME` | `%LOCALAPPDATA%\gemini-assistant` on Windows; `$XDG_DATA_HOME/gemini-assistant` or `~/.local/share/gemini-assistant` elsewhere | Choose where sign-in data, local session aliases, and cache files are stored. Use the same directory for sign-in and MCP. |
+| `GEMINI_ACCOUNT_INDEX` | `0` | Select a Google account by its index. `--account` overrides this setting. |
+| `GEMINI_IMAGES_DIR` | `Pictures\gemini` under your home folder | Change where generated images are saved. |
+| `GEMINI_MUSIC_DIR` | `Music\gemini` under your home folder | Change where generated music is saved. |
+| `GEMINI_VIDEOS_DIR` | `Videos\gemini` under your home folder | Change where generated videos are saved. |
+| `GEMINI_STREAM_TIMEOUT_MS` | `180000` (3 minutes); `420000` (7 minutes) for heavier requests | Set the response stream timeout in milliseconds. This does not change the video polling timeout. |
+| `GEMINI_NO_BROWSER_REFRESH` | Unset | Set to `1` to disable background browser-based sign-in recovery. |
+| `GEMINI_SCHEMA_OVERRIDES` | `schema-overrides.json` in the data directory | Use a custom protocol override file. See the [maintenance guide](docs/MAINTENANCE.md) before changing this. |
+
+For the CLI, set a variable in your PowerShell session before running the command:
+
+```powershell
+$env:GEMINI_IMAGES_DIR = "$HOME\Pictures\gemini-assets"
+gemini-assistant image "A paper crane on a blue desk"
+```
+
+For MCP clients that support `env`, set the variable on the server entry and reload the configuration. Replace `YourName` with your Windows user name:
+
+```json
+{
+  "mcpServers": {
+    "gemini-assistant": {
+      "command": "gemini-assistant",
+      "args": ["mcp"],
+      "env": {
+        "GEMINI_IMAGES_DIR": "C:\\Users\\YourName\\Pictures\\gemini-assets"
+      }
+    }
+  }
+}
+```
+
 ## Troubleshooting and help
 
 - **Not signed in?** Run `gemini-assistant status`. If authentication has expired, run `gemini-assistant auth login` again. Use `gemini-assistant auth logout` to clear the saved sign-in.
