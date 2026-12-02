@@ -1,22 +1,35 @@
 # Gemini Assistant
 
-Browser-free CLI and MCP (Model Context Protocol) server for Google Gemini Web—providing multi-turn chat, reasoning modes, deep research, session management, and image/music/video generation with automatic watermark cleanup for AI coding agents.
+**Browser-free CLI and MCP (Model Context Protocol) server for Google Gemini Web.**  
+Connect your AI coding agents (Kiro, Claude Code, Cursor, Codex, Windsurf, etc.) and terminal workflows directly to your existing Google Gemini Web account—unlocking Gemini reasoning models, Deep Research, YouTube/URL/file understanding, Canvas artifacts, Notebooks/Gems, and image/music/video generation with automatic local download and watermark removal, without needing a separate Gemini API key.
 
-## Architecture
+## What It Can Do
 
-- **Desktop Profile Alignment (`src/core/config/paths.ts`)**: Reads the locally installed official Gemini Windows desktop client (`%LOCALAPPDATA%\Google\Gemini\app-*\resources\app.asar`) to keep `User-Agent` and client version aligned across Omaha updates.
-- **Encrypted Cookie Store (`src/core/auth/cookie-store.ts`)**: Stores Google session cookies locally in `%LOCALAPPDATA%\gemini-assistant\cookies.enc.json` using AES-256-GCM with a master key protected by Windows DPAPI.
-- **Browser-Free HTTP + TLS Impersonation (`src/core/transport/http-client.ts`)**: Uses `impit` (`browser: "chrome"`) with cross-process file locking (`lock.ts`), proactive `accounts.google.com/RotateCookies` refresh (`rotate.ts`), and silent headless `browser-profile/` fallback recovery (`cdp-browser.ts`).
-- **Auto-Syncing Protocol Schema (`src/core/protocol/wiz-bootstrap.ts`, `schema-sync.ts`)**: Extracts `WIZ_global_data` (`SNlM0e`, `cfb2h`, `FdrFJe`, `d2zJAe`, `PI9WOb`, etc.) from `https://gemini.google.com/app` (with `/faq` and value-pattern fallbacks) and caches `BardFrontendService` RPC IDs, enums, protobuf field maps, and `WIZ_global_data` key mappings keyed by `cfb2h` build label—automatically re-syncing from the live `boq-gemini-web-uiserver` JS bundle when Google deploys updates (and supporting optional `schema-overrides.json`).
-- **Image, Music & Video Generation + Watermark Cleanup (`src/core/media/`, `src/core/protocol/media-parse.ts`)**: Parses generated images (`cand[12][0]["8"]`), upgrades 2x via `DownloadGeneratedImage` (`c8o8Fe`), downloads full-resolution `=s0?alr=yes` PNGs with manual redirect handling, and removes the Gemini sparkle watermark via pure-TypeScript `pngjs` reverse alpha-blending. Also parses Lyria music (`"87"`) and Veo async video (`"60"` / `root[2]`), polling `ListConversationTurns` until completion and downloading MP3/MP4 files.
-- **Multi-Mode & Session Continuity**:
-  - `otAQ7b` (`GetUserStatus`) dynamically fetches available modes (`auto`, `fast`, `thinking`, `pro`, or raw `modeId`), lock states, thinking levels, and tool groups.
-  - `BardFrontendService.StreamGenerate` (`RxAFq`) handles Pure-HTTP chats, mode/thinking switching, tool triggers (`search`, `canvas`, `image`, `music`, `video`, `deep_research`, `guided_learning`), attachments (`upload.ts`), and continuing existing conversations (`conversationId`).
-  - `MaZiqc` / `hNvQHb` / `qNCTkf` / `MUAZcd` / `GzXR5e` (`BU8M4c`) handle listing, reading, searching, renaming, and deleting sessions, combined with a per-account local alias store (`sessions.json` for account `0`, `sessions.u<index>.json` for secondary accounts).
+- **Multi-Turn Chat & Reasoning Modes**: Chat across all unlocked Gemini Web models (`auto`, `fast`, `thinking`, `pro`, or raw `modeId`) with configurable `thinkingLevel` (`low`, `medium`, `high`, `deep_think`) and system-style instructions.
+- **Web Search, Deep Research & Guided Learning**: Run grounded Google Search queries (`search`), multi-step research reports (`deep_research`), or interactive step-by-step explanations (`guided_learning`).
+- **Multimodal & External Context**: Attach local files (`files` — documents, PDFs, code, reference images), pass web URLs or YouTube links directly in prompts, and ground responses in your Gemini **Notebooks** (`notebooks`) or custom **Gems** (`gem`).
+- **Image, Music & Video Generation**:
+  - **Images (`image`)**: Generates images, automatically upgrades to 2x resolution (`c8o8Fe`), downloads full-res PNGs locally, and removes the Gemini sparkle watermark in pure TypeScript (`pngjs`).
+  - **Music (`music`)**: Generates Lyria audio tracks (~50–90s) and downloads MP3 files (plus optional MP4 visualizer video).
+  - **Video (`video`)**: Triggers Veo video generation (text-to-video or image-to-video via `files`), polls async jobs automatically (or returns `pending` with `wait: false`), and downloads MP4 files.
+- **Canvas & Interactive Artifacts**: Generates structured code/document/visual outputs via `canvas` and specialized artifact tools (`slides`, `dashboard`, `web_page`, `mind_map`, `timeline`, `quiz`, `flash_cards`, `infographic`, `storybook`), returned cleanly as extracted `artifacts[]`.
+- **Persistent Session Continuity**: Assign human-friendly local aliases (`--alias` / `alias`), continue or refine previous threads and generated images by `conversationId` or alias, and search/inspect/rename/delete remote Gemini sessions.
+- **Resilient, Zero-Browser Runtime**: Authenticates once via Chrome/Edge CDP or cookie import, stores cookies encrypted with Windows DPAPI + AES-256-GCM, impersonates Chrome TLS (`impit`), proactively rotates Google cookies, and auto-syncs protocol schemas (`SchemaSync`) when Gemini Web updates.
 
-## Documentation
+## When AI Agents Should Use This MCP
 
-- [Maintenance, Protocol & Troubleshooting Guide](docs/MAINTENANCE.md) — covers internal invariants, `WIZ_global_data` / `SchemaSync` mechanics, REA inspection commands, and JS bundle search anchors when Gemini Web changes.
+AI coding assistants are strong at reading and editing local codebases, while **Gemini Assistant MCP** extends them with Google Gemini Web's native strengths:
+
+| Scenario | Why Delegate to Gemini Assistant | Recommended Tool / Options |
+|---|---|---|
+| **Visual, audio, or video assets** | Generate UI mockups, illustrations, icons, background music, or short promo/demo videos directly to disk—with automatic 2x upscale and PNG watermark removal | `gemini_chat` with `tool: "image"`, `"music"`, or `"video"` (plus `files` for image-to-image / image-to-video; reuse `session` to iterate) |
+| **Deep web research & up-to-date facts** | Synthesize multi-source web research, product/library comparisons, or current documentation beyond static model cutoffs | `gemini_chat` with `tool: "deep_research"` or `"search"` |
+| **YouTube videos, URLs & large multimodal files** | Summarize or extract details from YouTube links, web pages, PDFs, or reference images that the host agent cannot inspect natively | `gemini_chat` with YouTube/URLs in `prompt` or local paths in `files` |
+| **Second-opinion reasoning & review** | Cross-check architecture tradeoffs, complex debugging hypotheses, or math/algorithmic logic with another frontier reasoning model | `gemini_chat` with `mode: "pro"` or `"thinking"` (and `thinkingLevel: "high"` or `"deep_think"` if unlocked) |
+| **Rich standalone deliverables** | Quickly draft self-contained HTML prototypes, data dashboards, slide decks, mind maps, timelines, or study material | `gemini_chat` with `tool: "canvas"`, `"web_page"`, `"dashboard"`, `"slides"`, `"mind_map"`, `"infographic"`, etc. |
+| **Personal Gemini knowledge & history** | Pull context from the user's Gemini Notebooks, custom Gems, or past Gemini Web conversations | `gemini_sessions` (list/search/inspect) or `gemini_chat` with `notebooks` / `gem` |
+
+> **Tip for Agent Rules / Prompts:** Instruct agents to call `gemini_capabilities` once before choosing an explicit `mode` or `thinkingLevel` (locked account tiers return an error), and to pass `session` when refining a generated image or continuing research instead of starting a new thread or re-uploading images.
 
 ## Setup & Usage
 
@@ -104,14 +117,17 @@ Run via stdio using the unified `gemini-assistant` command (`gemini-assistant mc
 }
 ```
 
-Exposed MCP tools:
-- `gemini_status`
-- `gemini_list_modes`
-- `gemini_capabilities`
-- `gemini_sessions` (list, search, or inspect turns/media for a session)
-- `gemini_chat` (unified conversation, search, deep research, canvas, image, music, and video generation)
-- `gemini_rename_session`
-- `gemini_delete_session`
+Exposed MCP tools (7-tool surface):
+
+| Tool | Read-Only | When Agents Should Call It |
+|---|---|---|
+| `gemini_status` | Yes | Verify authentication, cookie readiness, active build label, and synced schema health (or diagnose auth errors) |
+| `gemini_list_modes` | Yes | Fetch available Gemini modes (`auto`, `fast`, `thinking`, `pro`), lock states, and thinking levels |
+| `gemini_capabilities` | Yes | **Call before passing explicit `mode` or `thinkingLevel`**: inspects unlocked models, thinking depth options, available tools, and remaining quotas |
+| `gemini_sessions` | Yes | List remote/local conversations, search past threads by `query`, or inspect turns, artifacts, and media URLs/paths for a `session` |
+| `gemini_chat` | No | Start or continue a conversation (`session`), analyze `files`/URLs/YouTube links, attach `notebooks`/`gem`, or run `tool` (`search`, `deep_research`, `guided_learning`, `image`, `music`, `video`, `canvas`, `slides`, `dashboard`, `web_page`, `mind_map`, `timeline`, `quiz`, `flash_cards`, `infographic`, `storybook`) |
+| `gemini_rename_session` | No | Rename a Gemini conversation remotely and in the local alias store |
+| `gemini_delete_session` | No (Destructive) | Permanently delete a Gemini conversation from the account and local store |
 
 ### 5. Environment Variables
 
@@ -125,3 +141,19 @@ Exposed MCP tools:
 | `GEMINI_STREAM_TIMEOUT_MS` | `180000` (`420000` for heavy tools / `deep_think`) | Override `StreamGenerate` timeout in milliseconds |
 | `GEMINI_NO_BROWSER_REFRESH` | unset | Set to `1` to disable silent headless `browser-profile/` cookie recovery |
 | `GEMINI_SCHEMA_OVERRIDES` | `<dataDir>/schema-overrides.json` | Override path to optional JSON schema overrides (`rpcids`, `wizKeys`, `enums`, `protocol`) |
+
+## Architecture
+
+- **Desktop Profile Alignment (`src/core/config/paths.ts`)**: Reads the locally installed official Gemini Windows desktop client (`%LOCALAPPDATA%\Google\Gemini\app-*\resources\app.asar`) to keep `User-Agent` and client version aligned across Omaha updates.
+- **Encrypted Cookie Store (`src/core/auth/cookie-store.ts`)**: Stores Google session cookies locally in `%LOCALAPPDATA%\gemini-assistant\cookies.enc.json` using AES-256-GCM with a master key protected by Windows DPAPI.
+- **Browser-Free HTTP + TLS Impersonation (`src/core/transport/http-client.ts`)**: Uses `impit` (`browser: "chrome"`) with cross-process file locking (`lock.ts`), proactive `accounts.google.com/RotateCookies` refresh (`rotate.ts`), and silent headless `browser-profile/` fallback recovery (`cdp-browser.ts`).
+- **Auto-Syncing Protocol Schema (`src/core/protocol/wiz-bootstrap.ts`, `schema-sync.ts`)**: Extracts `WIZ_global_data` (`SNlM0e`, `cfb2h`, `FdrFJe`, `d2zJAe`, `PI9WOb`, etc.) from `https://gemini.google.com/app` (with `/faq` and value-pattern fallbacks) and caches `BardFrontendService` RPC IDs, enums, protobuf field maps, and `WIZ_global_data` key mappings keyed by `cfb2h` build label—automatically re-syncing from the live `boq-gemini-web-uiserver` JS bundle when Google deploys updates (and supporting optional `schema-overrides.json`).
+- **Image, Music & Video Generation + Watermark Cleanup (`src/core/media/`, `src/core/protocol/media-parse.ts`)**: Parses generated images (`cand[12][0]["8"]`), upgrades 2x via `DownloadGeneratedImage` (`c8o8Fe`), downloads full-resolution `=s0?alr=yes` PNGs with manual redirect handling, and removes the Gemini sparkle watermark via pure-TypeScript `pngjs` reverse alpha-blending. Also parses Lyria music (`"87"`) and Veo async video (`"60"` / `root[2]`), polling `ListConversationTurns` until completion and downloading MP3/MP4 files.
+- **Multi-Mode & Session Continuity**:
+  - `otAQ7b` (`GetUserStatus`) dynamically fetches available modes (`auto`, `fast`, `thinking`, `pro`, or raw `modeId`), lock states, thinking levels, and tool groups.
+  - `BardFrontendService.StreamGenerate` (`RxAFq`) handles Pure-HTTP chats, mode/thinking switching, tool triggers (`search`, `canvas`, `image`, `music`, `video`, `deep_research`, `guided_learning`, `slides`, `dashboard`, `web_page`, `mind_map`, `timeline`, `quiz`, `flash_cards`, `infographic`, `storybook`), attachments (`upload.ts`), notebooks/gems context, and continuing existing conversations (`conversationId`).
+  - `MaZiqc` / `hNvQHb` / `qNCTkf` / `MUAZcd` / `GzXR5e` (`BU8M4c`) handle listing, reading, searching, renaming, and deleting sessions, combined with a per-account local alias store (`sessions.json` for account `0`, `sessions.u<index>.json` for secondary accounts).
+
+## Documentation
+
+- [Maintenance, Protocol & Troubleshooting Guide](docs/MAINTENANCE.md) — covers internal invariants, `WIZ_global_data` / `SchemaSync` mechanics, REA inspection commands, and JS bundle search anchors when Gemini Web changes.

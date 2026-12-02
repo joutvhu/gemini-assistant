@@ -42,11 +42,11 @@ export function createGeminiMcpServer(accountIndex = 0): McpServer {
       title: "Gemini Assistant",
       version: getPackageVersion(),
       description:
-        "MCP server integrating Google Gemini Web for multi-turn chat, reasoning, deep research, session management, and image/music/video generation with automatic local download and watermark cleanup.",
+        "MCP server integrating Google Gemini Web for AI agents: delegates multi-turn chat, frontier reasoning, deep web research, YouTube/URL/file analysis, Canvas/structured artifacts, Notebooks/Gems context, and image/music/video generation with automatic local download and PNG watermark cleanup.",
     },
     {
       instructions:
-        "Use `gemini_capabilities` before passing an explicit `mode` or `thinkingLevel` (locked tiers throw an error). Pass `session` (conversationId or alias) to `gemini_chat` to continue threads or refine previously generated images instead of re-uploading them via `files`. Generated images, music, and videos are saved locally and PNG watermarks are removed automatically unless `saveMedia: false`. For pre-existing local PNGs, use CLI `gemini-assistant watermark <inputPath>`.",
+        "Use Gemini Assistant when you need capabilities beyond local code editing: (1) generate/edit images, music, or videos locally (`tool`: image/music/video), (2) run deep web synthesis or grounded search (`tool`: deep_research/search), (3) analyze YouTube links, URLs, or attached `files` (PDFs, docs, images), (4) get a second opinion via `pro`/`thinking` modes or `deep_think`, (5) draft standalone HTML/slides/dashboards/diagrams (`tool`: canvas/web_page/dashboard/slides/mind_map/infographic), or (6) query the user's Gemini `notebooks`, `gem`s, or past `gemini_sessions`. Operational rules: call `gemini_capabilities` before passing an explicit `mode` or `thinkingLevel` (locked tiers throw an error); pass `session` (conversationId or alias) to `gemini_chat` to continue threads or refine previously generated images/artifacts instead of re-uploading them via `files`; generated media saves locally with PNG watermarks removed automatically unless `saveMedia: false` (for pre-existing local PNGs, use CLI `gemini-assistant watermark <inputPath>`).",
     },
   );
 
@@ -222,7 +222,7 @@ export function createGeminiMcpServer(accountIndex = 0): McpServer {
     {
       title: "Chat or Generate with Gemini",
       description:
-        "Unified Gemini Web conversation and generation tool. Omit `session` to start a new conversation, or pass `session` (conversationId c_... or local alias) to continue or refine an existing thread. Supports switching unlocked modes (auto, fast, thinking, pro, or raw modeId), selecting `thinkingLevel`, attaching local `files`, and invoking `tool`: search, canvas, image (defaults to fast mode on new sessions, upgrades 2x, auto-downloads PNG and removes watermark), music (generates synchronously in ~50-90s and auto-downloads MP3), video (defaults to pro mode on new sessions, polls async job and auto-downloads MP4), deep_research (defaults to pro mode on new sessions), or guided_learning.",
+        "Unified Gemini Web conversation, research, analysis, and media/artifact generation tool. Use it to delegate web research, analyze YouTube links/URLs/local `files`, get a second opinion from Gemini reasoning modes (`pro`, `thinking`, `deep_think`), query `notebooks` or `gem`s, generate structured artifacts (`canvas`, `slides`, `dashboard`, `web_page`, `mind_map`, `timeline`, `quiz`, `flash_cards`, `infographic`, `storybook`), or create local assets via `tool`: `image` (defaults to fast mode, upgrades 2x, auto-downloads PNG and removes watermark), `music` (~50-90s sync, auto-downloads MP3), `video` (defaults to pro mode, polls async job and auto-downloads MP4), `deep_research` (defaults to pro mode), `search`, or `guided_learning`. Omit `session` for a new thread, or pass `session` (c_... or local alias) to continue/refine.",
       inputSchema: {
         prompt: z
           .string()
